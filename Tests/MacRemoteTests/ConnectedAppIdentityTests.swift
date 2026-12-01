@@ -14,6 +14,8 @@ struct ConnectedAppIdentityTests {
     @Test func canonicalNamesResolveToTheirBrand() {
         #expect(ConnectedAppIdentity.resolve(name: "ChatGPT").id == "chatgpt")
         #expect(ConnectedAppIdentity.resolve(name: "Claude").id == "claude")
+        // Letters outside ASCII are not dropped to make a match.
+        #expect(ConnectedAppIdentity.resolve(name: "Claude \u{1D415}\u{1D41E}\u{1D42B}\u{1D422}\u{1D41F}\u{1D422}\u{1D41E}\u{1D41D}") == .generic)
         #expect(ConnectedAppIdentity.resolve(name: "Notion").id == "notion")
         #expect(ConnectedAppIdentity.resolve(name: "Raycast").id == "raycast")
         #expect(ConnectedAppIdentity.resolve(name: "T3 Code").id == "t3code")

@@ -3,6 +3,7 @@ import Foundation
 enum NavigationSection: String, CaseIterable, Identifiable {
     case connection
     case tools
+    case skills
     case apps
     case requests
     case activity
@@ -13,6 +14,7 @@ enum NavigationSection: String, CaseIterable, Identifiable {
         switch self {
         case .connection: "Connection"
         case .tools: "Tools"
+        case .skills: "Skills"
         case .apps: "Apps"
         case .requests: "Requests"
         case .activity: "Activity"
@@ -23,20 +25,22 @@ enum NavigationSection: String, CaseIterable, Identifiable {
         switch self {
         case .connection: "dot.radiowaves.left.and.right"
         case .tools: "wrench.and.screwdriver"
+        case .skills: "text.book.closed"
         case .apps: "app.badge.checkmark"
         case .requests: "hand.raised"
         case .activity: "waveform.path.ecg"
         }
     }
 
-    /// ⌘1–⌘5 (View menu + sidebar order).
+    /// ⌘1–⌘6 (View menu + sidebar order).
     var keyboardShortcutNumber: Int {
         switch self {
         case .connection: 1
         case .tools: 2
-        case .apps: 3
-        case .requests: 4
-        case .activity: 5
+        case .skills: 3
+        case .apps: 4
+        case .requests: 5
+        case .activity: 6
         }
     }
 }

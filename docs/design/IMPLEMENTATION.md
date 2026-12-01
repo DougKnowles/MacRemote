@@ -51,13 +51,13 @@ Window IDs are centralized in `MacRemoteWindowID` (`Models/NavigationSection.swi
 | MenuBarExtra | — | `.menuBarExtraStyle(.menu)`, toggled by `appModel.isMenuBarExtraEnabled`. Status line + Copy URL + server verbs + "N requests waiting…" (opens the Approval window, never resolves inline — D3) + Open MacRemote · Settings… · Quit. Glyph rendered by `MenuBarIconRenderer` as a template `NSImage` so the badge dot survives menu-bar tinting. Its label also installs `appModel.windowOpener`, because after a windowless launch it is the only view. |
 
 Menu commands live in `MacRemoteCommands` (same file): Server
-(⌘R/⌘./⇧⌘R/⇧⌘./⇧⌘C), File (⌘N/⇧⌘N/⇧⌘L), Edit ▸ Find (⌘F), View ▸ sections
-(⌘1–⌘5) + Inspector (⌥⌘I), Requests (⌘⏎/⌥⌘⏎/⌘⌫ acting only on the request the Approval
+(⌘R/⌘./⇧⌘R/⇧⌘./⇧⌘C), File (⌘N/⇧⌘N/⇧⌘L/⌥⌘L, New Skill… ⌥⌘N), Edit ▸ Find (⌘F), View ▸ sections
+(⌘1–⌘6) + Inspector (⌥⌘I), Requests (⌘⏎/⌥⌘⏎/⌘⌫ acting only on the request the Approval
 window is showing, D70), Help (Welcome).
 
 ## Navigation (`Models/NavigationSection.swift`, `Views/ContentView.swift`, `Views/SidebarView.swift`)
 
-Five sections, single-line sidebar labels, two scoped numeric badges plus one
+Six sections (Skills joined in D90), single-line sidebar labels, two scoped numeric badges plus one
 failure dot. Requests counts pending approvals; Tools counts unimported MCP
 candidates marked **New**. Only Requests escalates to the Dock, menu bar,
 notifications, and Approval window (D54).
@@ -66,9 +66,10 @@ notifications, and Approval window (D54).
 |---|---|---|---|---|
 | Connection | `dot.radiowaves.left.and.right` | ⌘1 | `ConnectionView` | failure dot |
 | Tools | `wrench.and.screwdriver` | ⌘2 | `ToolsView` | unimported New candidates |
-| Apps | `app.badge.checkmark` | ⌘3 | `AppsView` | — |
-| Requests | `hand.raised` | ⌘4 | `RequestsView` | pending approvals |
-| Activity | `waveform.path.ecg` | ⌘5 | `ActivityView` | — |
+| Skills | `text.book.closed` | ⌘3 | `SkillsView` | — |
+| Apps | `app.badge.checkmark` | ⌘4 | `AppsView` | — |
+| Requests | `hand.raised` | ⌘5 | `RequestsView` | pending approvals |
+| Activity | `waveform.path.ecg` | ⌘6 | `ActivityView` | — |
 
 `ContentView` switches on `appModel.selection`. Selection is set programmatically
 in a few places (menu commands, Setup-checklist jumps, privacy-failure reveal),
@@ -88,11 +89,14 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 | `ToolsSourceColumn.swift` | `ToolsSource` (persisted selection), the source list, `MCPServerStatus` (chip + column glyph per state) | §5.1, D63 |
 | `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, Share All, Import, endpoint, progress, errors | §5.1, D62/D63 |
 | `ToolInspector.swift` | `.inspector` — Overview; Definition owns the 1 s–24 h timeout; Permissions/Activity + Test/Duplicate/Remove | §5.1 |
-| `SkillViews.swift` | `SkillRowView` (a row in a page's **Skills** section: name, `originDescription`, Not Shared / Can't Share, Share switch, refusal line) and `SkillInspector` (origin, refusal or omission, description, address/size/file grid, each file's served text). `ToolsView` builds the section from `ToolsPageState.skills`, tags rows `skill:<id>` in the list selection, and shows `SkillInspector` in the inspector when a skill is selected | §5.1, D84 |
+| `SkillsView.swift` | The Skills page (D90): a fixed 300 pt column (All / Shared / Not Shared / Issues chips; toolbar Sort By and source Filter menus, `SkillsSort` / `SkillsSource`; **My Skills** first: the folder row and its skills, then Built into MacRemote / From MCP Servers / Found on This Mac) and the detail: `MySkillsOverview` (folder header, trust note, cards, the no-folder and missing-folder states), `SkillEditor` for an owner skill, `SkillReader` (the editor read-only, over `skillPreview`) for any other, `SkillPreviewPane` for a refused bridged one. Also `NewSkillSheet`, `RenameSkillSheet`, the Move to Trash confirmation, and the folder picker | §5.1a, D90 |
+| `SkillViews.swift` | `SkillRowView` (name, `originDescription`, description, Not Shared / Can't Share, Edited dot, Share switch, refusal line) and `SkillPreviewPane` (D84's read-only view, now only for a refused bridged skill: origin, refusal or omission, description, address/size/file grid, each file's served text) | §5.1a, D84 |
+| `SkillEditor.swift` | `SkillEditor` (bar with Save ⌘S / Revert, notices and disk conflicts, the disclosure rail, the identity header or a reference's path line, the text, the address status line), `SkillIdentityHeader` (name with live checks, the description as "What an app reads before it loads this skill" with its count, typed tokens, the YAML switch and raw header), `SkillDisclosureRail` (the three load levels with `BudgetMeter`s, reference files, outline, checks) | §5.1a, D90 |
+| `SkillTextView.swift` / `SkillHighlighter.swift` | The editor's AppKit text view (TextKit 1 for per-range tooltips; smart quotes off; its own undo per file; reference mentions are links) and the pure analysis it colors from: headings, lists, inline and fenced code, `references/` and `skill://` mentions, MacRemote tool ids and names (shared / Not Shared / unknown with the closest id), outline, and issues | §5.1a, D90 |
 | `ToolLibrarySheet.swift` | Bundles / Found on This Mac / Presets / Custom | §5.1 |
 | `AppsView.swift` | `AppCard` per connected app + per-category policy groups; page-level app search (`AppsView.matches(_:query:)`), in-card tool filter, three session chips, **Sign Out…**, 30 s liveness `.task` | §5.2 |
 | `RequestsView.swift` | Pending (`ApprovalCard` inline) + session history + Deny-All bar | §5.3 |
-| `ApprovalCard.swift` | The approval anatomy (actor/capability/scope/countdown); window + inline + onboarding variants. `ApprovalArgumentList` shows every argument of a tool call in full (D68); `consequenceSection` shows a sign-in's matching code and return destination (D69) | §5.4 |
+| `ApprovalCard.swift` | The approval anatomy (actor/capability/scope/countdown); window + inline + onboarding variants. `ApprovalArgumentList` shows every argument of a tool call in full (D68) and says "More below…" when its box holds more than it shows; `consequenceSection` shows a sign-in's matching code and return destination (D69) | §5.4 |
 | `ApprovalWindowView.swift` | Floating-window host; "1 of N" paging over `pendingInterrupts`; reports the card on screen through `AppModel.presentedInterruptID` (D70) | §5.4 |
 | `ActivityView.swift` | Log list, level + Events/Everything filters, Export/Copy/Clear | §5.5 |
 | `SettingsView.swift` | General / Notifications / Security panes. General splits into `ConnectorSetupSteps`, `ConnectorSignInMethodRow` (read-only), `ConnectorAdvancedSignIn` (**the only** `setConnectorAuthMode` call site), `ResultCardsSettingsSection` (own file, `ResultCardsSettingsSection.swift`, D77), `StartupSettingsSection` (Open at login and Go public at launch, D76), and `CloudflareHelperSettingsSection` | §5.6 |
@@ -204,6 +208,30 @@ Approval window, and onboarding alike.
   it would still be left out, plus the file list and its heading), and
   `refreshFoundSkills()` (the disk look, called by `startAutomaticDiscovery`,
   `scanLocalMCPServers`, and `scanInstalledCLIs`; returns its `Task`).
+- My Skills (D90, `Stores/AppModel+MySkills.swift`): `mySkillsFolderPath`
+  (saved under `AppModel.mySkillsFolderKey`; the Skills tools read the saved
+  value), `mySkillsFolder`, `isMySkillsFolderMissing`, `mySkills`,
+  `chooseMySkillsFolder(_:)` and `createDefaultMySkillsFolder()` (each returns
+  a refusal or nil; choosing another folder forgets every My Skills choice,
+  the same one reads and watches it again), `watchMySkills()` (the
+  `FolderWatcher` on the folder and each linked skill's real folder),
+  `reloadMySkills(announce:)` (reads the folder, logs what changed, forgets
+  the choice of every owner skill it doesn't find, re-watches when linked
+  skills change, and syncs every open editor with the disk; `AppModel.init`
+  forgets the same choices at launch), `createMySkill` (starts Shared),
+  `saveMySkillFile`, `renameMySkill` (carries the choice and the editor),
+  `trashMySkill` (refuses a linked skill), `isWritableMySkill`,
+  `revealMySkill`, `openMySkillFile`, the editors (`skillEditor(for:)`,
+  `saveSkillEditor(_:)`, which renames the folder when the saved name
+  differs, `unsavedSkillEditors`, `strandedSkillEditors` (edits to a skill
+  that left), `saveAllSkillEditors()` for the quit prompt, which skips the
+  stranded ones), and `applySkillToolChange(_:)`, where a Skills tool's
+  change lands (a new skill Not Shared, a rename keeps its choice and editor).
+  `offersAlwaysAllow(_:)` is false for a tool that `refusesAlwaysAllow`, and
+  `AppToolPolicySummary.refusingSharedCount` counts those tools as asking
+  every time. `runInspectorToolTest` passes the runtime's
+  `skillToolContext`, so Test Tool runs the Skills tools.
+  `requestNewSkill()` serves File ▸ New Skill….
 - Menu bar: `isMenuBarExtraEnabled`, `menuBarStatusLine`, `isDockIconEnabled` and
   `applyActivationPolicy(activating:)` (D89: `.accessory` when the Dock icon is
   hidden; the two icons are never both off).
@@ -895,11 +923,13 @@ the stress harness's `files` category, and Cobots' conformance runner with
   folders, their URI slugs and `_meta` origin names). `Skill.id`, the sharing
   key, is the source plus the server's SKILL.md URI or the folder's real path.
 - `Models/SkillFrontmatter.swift`: the one exact SKILL.md header reader: the
-  documented YAML subset, the block boundaries, `insertingParagraph`, and
-  `renaming`. A refusal is one sentence for the owner.
+  documented YAML subset, the block boundaries and each entry's range and
+  style (`entries`), `insertingParagraph`, `renaming`, `setting(_:to:in:)`
+  (the editor's one-entry edit, verified by reading back), and `headerEnd`. A refusal is one sentence for the owner.
 - `Services/FoundSkillScanner.swift`: `FoundSkill` and `FoundSkillScanner`
   (the four folders, newest plugin version, family matching, link and
-  protected-location rules), plus `ToolFamily.skillMatchKeys(of:)` and
+  protected-location rules; `readSkillFolder`, the one folder reader My
+  Skills shares), plus `ToolFamily.skillMatchKeys(of:)` and
   `skillCommandName(of:)`. Its home folder is `LocalMCPScanner.homeDirectory`,
   so a test's temporary home covers both scanners.
 - `Models/SkillSharingPreferences.swift`: the owner's Shared choices.
@@ -923,8 +953,31 @@ the stress harness's `files` category, and Cobots' conformance runner with
   `modernServerCapabilities` extension, and a `skill://` branch in
   `resourcesRead`. `AppModel.importLocalMCPServer` calls
   `recordBridgedSkills`; `syncRunningToolSurface` calls `refreshKnownSkills`.
+- My Skills (D90): `Services/MySkills.swift` (`MySkillsFolder`: the folder's
+  rules, `scan()` with the found-skill reader, the file rules
+  (`normalizedFile`), and every write: `create`, `rewrite`, `save` with an
+  expected text, and `rename`, all through `NativeToolExecutor
+  .rewriteTextFile`/`createTextFile` with a path policy that reaches only the
+  folder; `reasonCannotRename`, which a rename and the pre-approval check
+  share; `MySkillsError`, in the folder's own words, never a File Transfer
+  tool's), `Services/FolderWatcher.swift` (FSEvents over several real paths),
+  `Services/SkillTools.swift` (`SkillToolCatalog`, the five tools;
+  `SkillToolContext`, which `AppModel` installs with
+  `ToolSurfaceRuntime.setSkillToolContext`; and the `NativeToolExecutor`
+  extension that runs and pre-checks them), and
+  `Stores/SkillEditorModel.swift` (one editor's drafts beside the disk text,
+  disk sync and conflicts, SKILL.md split into header and body only when
+  read and joined with a line break after the header, structured header edits
+  through `SkillFrontmatter.setting`, and `move(to:)` for a rename). `SkillRegistry.replaceOwnerSkills` holds the
+  owner's skills; `rebuild` drops a found skill whose folder is the owner's.
+  The Skills tools are `ToolFamily.skillsID`; their write tools refuse Always
+  Allow in `ClientToolPermissionStore` too: no write keeps a grant for them
+  and no read (`allowedToolIDs`, `grantableFingerprintsByToolID` for the
+  snapshot) reports one.
 - Tests: `MCPSkillsTests` and `FoundSkillTests` (temporary home folders) in
-  `Tests/MacRemoteTests/MCPSkillsTests.swift`, plus
+  `Tests/MacRemoteTests/MCPSkillsTests.swift`, `MySkillsTests` (the folder,
+  sharing defaults, the Skills tools through `ToolSurfaceRuntime`, the header
+  setter, the editor's disk sync, and the highlighter), plus
   `aStalledSkillsReadKeepsTheProbesTools` in `LocalMCPScannerTests`. The stress
   harness serves the built-in skill, plus a fake bridged one with
   `MR_STRESS_BRIDGED_SKILL=1` and, with `MR_STRESS_FOUND_SKILL=1`, one the

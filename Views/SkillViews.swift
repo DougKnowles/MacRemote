@@ -1,14 +1,17 @@
 import SwiftUI
 
-// Skills on the Tools page (SPEC D84): a row beside the tools of the family a
-// skill belongs to, and an inspector that shows what a connected app reads.
+// Skills on the Skills page (SPEC D84, D90): a skill's row, and the read-only
+// pane that shows what a connected app reads for a skill that is not the
+// owner's own. The owner's skills open in `SkillEditor` instead.
 
 extension Skill {
-    /// Where the skill comes from, in the words the Tools page uses.
+    /// Where the skill comes from, in the words the Skills page uses.
     var originDescription: String {
         switch origin {
         case .builtIn:
             "Built into MacRemote"
+        case .mySkills:
+            "In My Skills"
         case .bridgedServer(_, let serverName, _):
             "From \(serverName)'s server"
         case .foundOnDisk(_, let source, _):
@@ -40,28 +43,40 @@ extension SkillState {
     }
 }
 
-/// A skill's row: icon, name, where it comes from, and a Shared switch that
-/// behaves like a tool's. The chip and the line under the row say what apps
-/// get (`SkillState`), not only where the switch is: a refused skill keeps
-/// its switch off and says why, and a shared skill the catalog leaves out
-/// says why apps don't get it.
+/// A skill's row: icon, name, where it comes from, its description, and a
+/// Shared switch that behaves like a tool's. The chip and the line under the
+/// row say what apps get (`SkillState`), not only where the switch is: a
+/// refused skill keeps its switch off and says why, and a shared skill the
+/// catalog leaves out says why apps don't get it. An owner skill with
+/// unsaved edits says so (SPEC D90).
 struct SkillRowView: View {
     let skill: Skill
     let state: SkillState
     let error: String?
     let shareBinding: Binding<Bool>
+    /// Off in My Skills, where every row has the same origin.
+    var showsOrigin = true
+    var isEdited = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
             // The name matters most: the row drops where the skill comes
             // from, then shows its chip as a symbol, before it shortens it.
             ViewThatFits(in: .horizontal) {
-                line(showsOrigin: true, fullName: true, symbolOnly: false)
+                line(showsOrigin: showsOrigin, fullName: true, symbolOnly: false)
                 line(showsOrigin: false, fullName: true, symbolOnly: false)
                 line(showsOrigin: false, fullName: true, symbolOnly: true)
                 line(showsOrigin: false, fullName: false, symbolOnly: true)
             }
-            .opacity(state == .served ? 1 : 0.62)
+
+            if !skill.description.isEmpty {
+                // The skill's author wrote this: plain text, never Markdown.
+                Text(verbatim: skill.description)
+                    .font(TypeRamp.rowDetail)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(.leading, 24 + Space.s3)
+            }
 
             if let warning = state.warning {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
@@ -77,6 +92,7 @@ struct SkillRowView: View {
                     .textSelection(.enabled)
             }
         }
+        .opacity(state == .served ? 1 : 0.62)
         .help(skill.originDescription)
     }
 
@@ -87,6 +103,14 @@ struct SkillRowView: View {
             Text(skill.name)
                 .lineLimit(1)
                 .fixedSize(horizontal: fullName, vertical: false)
+
+            if isEdited {
+                Image(systemName: "circle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .help("Edited — not saved yet")
+                    .accessibilityLabel("Edited, not saved yet")
+            }
 
             if showsOrigin {
                 Text(skill.originDescription)
@@ -117,7 +141,7 @@ struct SkillRowView: View {
 }
 
 /// The skill glyph, sized and tinted like a tool row's icon.
-private struct SkillIcon: View {
+struct SkillIcon: View {
     var body: some View {
         Image(systemName: "text.book.closed")
             .font(.callout)
@@ -128,22 +152,26 @@ private struct SkillIcon: View {
     }
 }
 
-/// The inspector for a selected skill: what a connected app reads, exactly,
-/// from `AppModel.skillPreview(_:)`. For a shared skill that is the served
-/// copy (MacRemote's note included, and the new name if a clash renamed it);
-/// for one that is not shared, what sharing it now would publish; for one
-/// apps don't get, the reason and the files under a plain heading. Nothing
-/// here edits the skill.
-struct SkillInspector: View {
+/// The Skills page's pane for a skill that is not the owner's own: what a
+/// connected app reads, exactly, from `AppModel.skillPreview(_:)`. For a
+/// shared skill that is the served copy (MacRemote's note included, and the
+/// new name if a clash renamed it); for one that is not shared, what sharing
+/// it now would publish; for one apps don't get, the reason and the files
+/// under a plain heading. Nothing here edits the skill.
+struct SkillPreviewPane: View {
     @Environment(AppModel.self) private var appModel
 
     let skill: Skill
+    let shareBinding: Binding<Bool>
 
     var body: some View {
         let preview = appModel.skillPreview(skill)
         VStack(spacing: 0) {
             header(preview.state)
-                .padding(Space.s4)
+                .padding(.horizontal, Space.s5)
+                .padding(.vertical, Space.s4)
+
+            Divider()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
@@ -176,7 +204,8 @@ struct SkillInspector: View {
                         fileList(preview)
                     }
                 }
-                .padding(Space.s4)
+                .padding(.horizontal, Space.s5)
+                .padding(.vertical, Space.s4)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -187,14 +216,20 @@ struct SkillInspector: View {
             SkillIcon()
 
             Text(skill.name)
-                .font(TypeRamp.cardTitle)
+                .font(TypeRamp.sourceTitle)
                 .lineLimit(1)
-
-            Spacer()
 
             if let chip = state.chip {
                 chip
             }
+
+            Spacer()
+
+            Toggle("Shared", isOn: shareBinding)
+                .toggleStyle(.switch)
+                .fixedSize()
+                .disabled(skill.refusal != nil)
+                .accessibilityLabel("Share \(skill.name)")
         }
     }
 
@@ -215,6 +250,8 @@ struct SkillInspector: View {
         switch skill.origin {
         case .builtIn:
             break
+        case .mySkills(let folder):
+            rows.append(KeyValueRow("File", folder + "/" + Skill.skillFileName))
         case .bridgedServer(_, let serverName, _):
             rows.append(KeyValueRow("Server", serverName))
         case .foundOnDisk(_, _, let folder):

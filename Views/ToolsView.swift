@@ -143,8 +143,6 @@ private struct ToolsPageState {
     let tools: [ToolDefinition]
     /// `tools` after the filter and search.
     let visibleTools: [ToolDefinition]
-    /// The skills of the families on this page, after the filter and search (D84).
-    let skills: [Skill]
 }
 
 private struct ServerRefreshRequest: Identifiable {
@@ -203,21 +201,15 @@ struct ToolsView: View {
 
         return toolsChrome
             .inspector(isPresented: $appModel.isToolInspectorPresented) {
-                Group {
-                    if let skill = selectedSkill, !isCreatingNewTool {
-                        SkillInspector(skill: skill)
-                    } else {
-                        ToolInspector(
-                            tool: selectedTool,
-                            isCreatingNewTool: $isCreatingNewTool,
-                            onCreated: { newToolID in selectedToolID = newToolID },
-                            onTest: { testingTool = $0 },
-                            onDuplicate: { duplicate($0) },
-                            onRemove: { toolPendingRemoval = $0 },
-                            requestedTab: $inspectorTabRequest
-                        )
-                    }
-                }
+                ToolInspector(
+                    tool: selectedTool,
+                    isCreatingNewTool: $isCreatingNewTool,
+                    onCreated: { newToolID in selectedToolID = newToolID },
+                    onTest: { testingTool = $0 },
+                    onDuplicate: { duplicate($0) },
+                    onRemove: { toolPendingRemoval = $0 },
+                    requestedTab: $inspectorTabRequest
+                )
                 .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
             }
             .sheet(isPresented: $isLibraryPresented) {
@@ -305,8 +297,7 @@ struct ToolsView: View {
             families: families,
             source: selected,
             tools: tools,
-            visibleTools: tools.filter { matchesFilter($0) && matchesSearch($0) },
-            skills: skills(beside: tools)
+            visibleTools: tools.filter { matchesFilter($0) && matchesSearch($0) }
         )
     }
 
@@ -606,10 +597,6 @@ struct ToolsView: View {
 
     private func toolsList(_ page: ToolsPageState) -> some View {
         List(selection: $selectedToolID) {
-            if !page.skills.isEmpty {
-                skillsSection(page.skills)
-            }
-
             ForEach(sections(page)) { section in
                 if section.isFlat {
                     ForEach(section.tools) { tool in
@@ -931,9 +918,8 @@ struct ToolsView: View {
             if groupBy == .capability {
                 return capabilitySections(visible)
             }
-            // Under a Skills section the tools need a header of their own.
             var flat = makeSection(id: "server.\(identity)", title: "Tools", tools: visible)
-            flat.isFlat = page.skills.isEmpty
+            flat.isFlat = true
             return [flat]
         case .candidate:
             return []
@@ -1208,112 +1194,6 @@ struct ToolsView: View {
         appModel.isToolInspectorPresented = true
     }
 
-    // MARK: Skills (D84)
-
-    /// Skill rows share the list's selection, tagged `skill:<id>`. Tool IDs
-    /// never contain a colon, so the two cannot collide.
-    private static let skillTagPrefix = "skill:"
-    private static let skillsSectionID = "skills"
-
-    private var selectedSkill: Skill? {
-        guard let selectedToolID, selectedToolID.hasPrefix(Self.skillTagPrefix) else { return nil }
-        let id = selectedToolID.dropFirst(Self.skillTagPrefix.count)
-        return appModel.knownSkills.first { $0.id == id }
-    }
-
-    /// The skills that belong beside `tools`: those of the tools' families,
-    /// and MacRemote's own wherever its built-in tools are listed. They follow
-    /// the search and the Shared and Not Shared filters, by what apps get
-    /// (`skillState`), so a shared skill apps don't get is Not Shared; the
-    /// other filters describe tools only, so they hide skills.
-    private func skills(beside tools: [ToolDefinition]) -> [Skill] {
-        guard !appModel.knownSkills.isEmpty else { return [] }
-        let families = Set(tools.map { ToolFamily($0).id })
-        let listsBuiltIn = tools.contains(where: \.isNativeExecution)
-        return appModel.knownSkills.filter { skill in
-            guard skill.familyID.map(families.contains) ?? listsBuiltIn else { return false }
-            switch filter {
-            case .all:
-                break
-            case .shared:
-                guard appModel.skillState(skill) == .served else { return false }
-            case .notShared:
-                guard appModel.skillState(skill) != .served else { return false }
-            case .asksFirst, .readOnly, .needsAccess, .flexibleCommand:
-                return false
-            }
-            return searchText.isEmpty
-                || skill.name.localizedCaseInsensitiveContains(searchText)
-                || skill.description.localizedCaseInsensitiveContains(searchText)
-        }
-    }
-
-    private func skillsSection(_ skills: [Skill]) -> some View {
-        Section {
-            if !collapsedSectionIDs.contains(Self.skillsSectionID) {
-                ForEach(skills) { skill in
-                    SkillRowView(
-                        skill: skill,
-                        state: appModel.skillState(skill),
-                        error: rowErrors[Self.skillTagPrefix + skill.id],
-                        shareBinding: skillShareBinding(for: skill)
-                    )
-                    .tag(Self.skillTagPrefix + skill.id)
-                }
-            }
-        } header: {
-            skillsSectionHeader(skills)
-        }
-    }
-
-    /// Like a tool section's header, without the Share menu: each skill is
-    /// shared on its own. The count is of skills apps get.
-    private func skillsSectionHeader(_ skills: [Skill]) -> some View {
-        let isCollapsed = collapsedSectionIDs.contains(Self.skillsSectionID)
-        return HStack(spacing: Space.s2) {
-            Button {
-                toggleCollapsed(Self.skillsSectionID)
-            } label: {
-                HStack(spacing: Space.s2) {
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isCollapsed ? -90 : 0))
-                    Text("Skills")
-                        .font(TypeRamp.cardTitle)
-                        .lineLimit(1)
-                    Text("(\(skills.count))")
-                        .font(TypeRamp.rowDetail)
-                        .foregroundStyle(.secondary)
-                        .countText()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Skills, \(counted(skills.count, "skill"))")
-            .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
-
-            Spacer(minLength: 0)
-
-            Text("\(skills.count { appModel.skillState($0) == .served }) shared")
-                .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
-                .countText()
-                .lineLimit(1)
-                .fixedSize()
-        }
-        .help("Guides that an app's assistant reads before it uses these tools. Apps get a skill only while it's shared.")
-    }
-
-    private func skillShareBinding(for skill: Skill) -> Binding<Bool> {
-        Binding(
-            get: { appModel.isSkillShared(skill) },
-            set: { shared in
-                rowErrors[Self.skillTagPrefix + skill.id] = appModel.setSkillShared(skill, isShared: shared)
-            }
-        )
-    }
-
     // MARK: Scan status section (All MCP Servers page)
 
     private var scanStatusSection: some View {
@@ -1433,7 +1313,7 @@ struct ToolsView: View {
     }
 
     private func isSearchResultEmpty(_ page: ToolsPageState) -> Bool {
-        guard !searchText.isEmpty, page.visibleTools.isEmpty, page.skills.isEmpty else { return false }
+        guard !searchText.isEmpty, page.visibleTools.isEmpty else { return false }
         if case .commandLine(.federico) = page.source, !providersNotAdded.isEmpty {
             return false
         }

@@ -911,7 +911,12 @@ final class LocalMCPServer: @unchecked Sendable {
         case ("POST", "/register"):
             return registerClient(request)
         case ("GET", "/authorize"):
-            return beginAuthorization(request: request, issuer: base, resource: mcpResourceURL)
+            return beginAuthorization(
+                request: request,
+                issuer: base,
+                resource: mcpResourceURL,
+                caller: isPublicRequest ? Self.publicCaller(request) : nil
+            )
         case ("GET", "/authorize/status"):
             return authorizationStatus(request)
         case ("POST", "/token"):
@@ -1195,10 +1200,7 @@ final class LocalMCPServer: @unchecked Sendable {
         for group: PublicRateLimitGroup,
         request: HTTPRequest
     ) -> Data? {
-        // Cloudflare sets this header at its edge and replaces any value the
-        // caller sent, so behind the public link it identifies the caller.
-        let caller = request.headers["cf-connecting-ip"] ?? "unknown"
-        let decision = publicRateLimiter.check(group: group, caller: caller)
+        let decision = publicRateLimiter.check(group: group, caller: Self.publicCaller(request))
         guard !decision.allowed else { return nil }
 
         if decision.shouldLog {
@@ -1210,6 +1212,28 @@ final class LocalMCPServer: @unchecked Sendable {
             description: "Too many public requests. Try again later.",
             headers: ["Retry-After": String(decision.retryAfterSeconds)]
         )
+    }
+
+    /// Who is asking on the public link, for per-caller limits. Cloudflare
+    /// sets `CF-Connecting-IP` at its edge and replaces any value the caller
+    /// sent. An IPv6 address counts by its /64 block, which one subscriber
+    /// usually holds whole; otherwise one caller could use a new address for
+    /// every request.
+    private static func publicCaller(_ request: HTTPRequest) -> String {
+        publicCaller(address: request.headers["cf-connecting-ip"])
+    }
+
+    static func publicCaller(address: String?) -> String {
+        guard let address = address?.trimmingCharacters(in: .whitespaces), !address.isEmpty else {
+            return "unknown"
+        }
+        var ipv6 = in6_addr()
+        guard address.contains(":"), inet_pton(AF_INET6, address, &ipv6) == 1 else {
+            return address
+        }
+        let prefix = withUnsafeBytes(of: ipv6) { Array($0.prefix(8)) }
+        let groups = stride(from: 0, to: 8, by: 2).map { String(format: "%02x%02x", prefix[$0], prefix[$0 + 1]) }
+        return groups.joined(separator: ":") + "::/64"
     }
 
     private static func normalizedOrigin(_ value: String) -> String? {
@@ -1249,12 +1273,13 @@ final class LocalMCPServer: @unchecked Sendable {
         }
     }
 
-    private func beginAuthorization(request: HTTPRequest, issuer: String, resource: String) -> Data {
+    private func beginAuthorization(request: HTTPRequest, issuer: String, resource: String, caller: String?) -> Data {
         do {
             let requestID = try authCoordinator.beginAuthorization(
                 queryItems: request.queryItems,
                 issuer: issuer,
-                resource: resource
+                resource: resource,
+                caller: caller
             )
             eventHandler?(.approvalsChanged(authCoordinator.approvalSnapshot()))
             eventHandler?(.log(.info, "Authorization request created for host approval."))

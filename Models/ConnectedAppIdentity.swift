@@ -225,6 +225,13 @@ extension ConnectedAppIdentity {
             options: [.diacriticInsensitive, .widthInsensitive],
             locale: Locale(identifier: "en_US_POSIX")
         ).lowercased()
+        // A letter or digit still outside ASCII after folding is never
+        // dropped to make a match: "Claude 𝐕𝐞𝐫𝐢𝐟𝐢𝐞𝐝" must not read as "claude"
+        // and get Claude's mark beside it. "?" matches no brand and is not an
+        // empty name. Width and diacritics fold by design ("Räycast").
+        if folded.contains(where: { !$0.isASCII && ($0.isLetter || $0.isNumber) }) {
+            return "?"
+        }
         return String(folded.filter { $0.isASCII && ($0.isLowercase || $0.isNumber) })
     }
 

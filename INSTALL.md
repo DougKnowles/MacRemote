@@ -28,7 +28,7 @@ the fastest setup.
 
 1. Open [MacRemote's releases on
    GitHub](https://github.com/viticci/MacRemote/releases) and download
-   `MacRemote-1.1.2-macos-universal2.zip` from the latest release.
+   `MacRemote-1.2-macos-universal2.zip` from the latest release.
 2. Double-click the ZIP. **MacRemote** appears next to it.
 3. Drag **MacRemote** into your Applications folder.
 4. Open Applications and double-click **MacRemote**.
@@ -260,18 +260,23 @@ do not:
 
 - **Start Shared:** tools you make yourself with **New Tool…**, the Library's
   **Custom** tab, or **Duplicate**, including a Flexible Command you make this
-  way; Fixed Command presets and bundles from the Library; and the tools of an
-  MCP server you import yourself.
+  way; Fixed Command presets and bundles from the Library; the tools of an
+  MCP server you import yourself; and skills you create on the **Skills**
+  page.
 - **Start Not Shared:** Flexible Commands (tools that pass any arguments to
   their program) from Library presets and bundles; tools found by a scan; the
-  built-in File Transfer tools; skills other than **macremote**; and new tools
-  that a CLI or MCP server adds later, after an update.
+  built-in File Transfer and Skills tools; every other skill except
+  **macremote**; and new tools that a CLI or MCP server adds later, after an
+  update.
 - A tool that needs Full Disk Access starts Not Shared while the server is
   running and that access is not confirmed yet.
 - File Transfer reaches only Desktop, Documents, and Downloads until you add
   folders in **Settings → Security → File Transfer Folders**.
 - A number on **Tools** means MacRemote found new MCP servers on this Mac for
   you to review. Nothing was imported or shared automatically.
+
+Open **Skills** to choose which skills apps get, and to write your own in
+[My Skills](docs/GUIDE.md#my-skills).
 
 The Guide explains [sharing](docs/GUIDE.md#sharing), the [File Transfer
 tools](docs/GUIDE.md#built-in-file-transfer-tools), the [Local MCP
@@ -482,7 +487,7 @@ script/package_release.sh --local-signing --allow-dirty
 
 ## Publication status
 
-MacRemote 1.1.2 is a public release: a Developer ID signed and notarized app,
+MacRemote 1.2 is a public release: a Developer ID signed and notarized app,
 published on GitHub, under the [MIT License](LICENSE).
 
 It is not listed in the ChatGPT or Claude directories, and it has not been

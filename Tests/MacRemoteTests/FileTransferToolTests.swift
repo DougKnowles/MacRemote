@@ -632,6 +632,194 @@ struct FileTransferToolTests {
         try executor.validate(toolID: reader.id, parameters: ["path": .string("notes.txt")])
     }
 
+    /// Allowing a folder that holds a protected one must not let a search
+    /// that runs unasked walk into it.
+    @Test func aToolThatRunsUnaskedCannotBePointedAtAFolderHoldingProtectedOnes() throws {
+        let (home, _) = try makeHomeWithDocumentsAllowed()
+        let policy = FileTransferPathPolicy(homeDirectory: home.path, allowedFolders: [home.path])
+        let search = ToolDefinition(
+            id: "test.search",
+            name: "Search",
+            summary: "Searches a folder.",
+            executablePath: "/usr/bin/grep",
+            argumentPattern: ["-r", "{pattern}", "{path}"],
+            parameters: [
+                ToolParameter(name: "pattern", title: "Pattern", kind: .string),
+                ToolParameter(name: "path", title: "Path", kind: .string)
+            ],
+            capability: .readOnly,
+            timeoutSeconds: 5,
+            outputByteLimit: 4096
+        )
+        let executor = ConfiguredToolExecutor(
+            tools: [search],
+            environment: ExecutableLocator.toolEnvironment,
+            fileTransferPolicy: policy
+        )
+        for refused in [home.path, "~"] {
+            #expect(throws: ToolValidationError.self) {
+                try executor.validate(toolID: search.id, parameters: ["pattern": .string("secret"), "path": .string(refused)])
+            }
+        }
+        try executor.validate(
+            toolID: search.id,
+            parameters: ["pattern": .string("source"), "path": .string(home.appendingPathComponent("Projects").path)]
+        )
+    }
+
+    /// A bridged tool's server picks its read-only label, so the allowed
+    /// folders bound it like any tool that runs without asking.
+    @Test func aBridgedToolThatRunsUnaskedCanOnlyBePointedInsideAllowedFolders() throws {
+        let (home, policy) = try makeHomeWithDocumentsAllowed()
+        let reader = ToolDefinition(
+            id: "files_read",
+            name: "Files: Read",
+            summary: "Reads a file.",
+            executablePath: "",
+            argumentPattern: [],
+            parameters: [],
+            capability: .readOnly,
+            timeoutSeconds: 5,
+            outputByteLimit: 4096,
+            origin: .userDefined,
+            category: .developer,
+            backend: .mcpStdioBridge,
+            mcpStdioBridge: MCPStdioBridgeConfiguration(
+                serverName: "Files",
+                command: "/usr/bin/false",
+                args: [],
+                toolName: "read"
+            )
+        )
+        let executor = ConfiguredToolExecutor(
+            tools: [reader],
+            environment: ExecutableLocator.toolEnvironment,
+            fileTransferPolicy: policy
+        )
+        for refused: JSONValue in [
+            .string(home.appendingPathComponent(".ssh/id_rsa").path),
+            .object(["files": .array([.string("~/.ssh/id_rsa")])]),
+            // Other spellings a server may expand: another user's home
+            // (outside the allowed folder here), and a file URL.
+            .string("~\(NSUserName())/.ssh/id_rsa"),
+            .string("file://" + home.appendingPathComponent(".ssh/id_rsa").path),
+            // A server may trim what it is given.
+            .string("  " + home.appendingPathComponent(".ssh/id_rsa").path + "\n"),
+            // A stdio server starts in an empty folder, and this climbs out.
+            .string("../../../../../../../.." + home.appendingPathComponent(".ssh/id_rsa").path),
+            // An encoded slash, which curl and Python decode.
+            .string("file://" + home.appendingPathComponent("Documents").path + "/..%2F.ssh%2Fid_rsa"),
+            // A variable a server may expand; its value can't be known here.
+            .string("$HOME/.ssh/id_rsa"),
+            .string(home.deletingLastPathComponent().path + "/${USER}/.ssh/id_rsa"),
+            .string("${HOME:-/x}/.ssh/id_rsa"),
+            // A relative file URL that climbs once a server decodes it.
+            .string("file:%2e%2e%2f%2e%2e%2fetc/passwd"),
+            .string("file:%252e%252e%252f%252e%252e%252fetc/passwd")
+        ] {
+            #expect(throws: ToolValidationError.self) {
+                try executor.validate(toolID: reader.id, parameters: ["request": .json(refused)])
+            }
+        }
+        // Free text is not a path, and a relative path is the server's own.
+        try executor.validate(toolID: reader.id, parameters: [
+            "path": .json(.string(home.appendingPathComponent("Documents/notes.txt").path)),
+            "note": .json(.string("/start\nsee ../draft")),
+            "relative": .json(.string("notes.txt")),
+            "sentence": .json(.string("Wait... then go on.")),
+            "price": .json(.string("$HOME is a variable; it costs $5")),
+            "filter": .json(.string("$ENV.PATH"))
+        ])
+    }
+
+    /// jq's module directives read files by name, inside a value that does
+    /// not look like a path.
+    @Test func aJQToolThatRunsUnaskedRefusesModuleLoading() throws {
+        let (home, policy) = try makeHomeWithDocumentsAllowed()
+        let jq = ToolDefinition(
+            id: "jq_file",
+            name: "jq File",
+            summary: "Applies a jq filter to a JSON file.",
+            executablePath: "/opt/homebrew/bin/jq",
+            argumentPattern: ["{filter}", "{path}"],
+            parameters: [
+                ToolParameter(name: "filter", title: "Filter", kind: .string),
+                ToolParameter(name: "path", title: "Path", kind: .string)
+            ],
+            capability: .readOnly,
+            timeoutSeconds: 5,
+            outputByteLimit: 4096
+        )
+        let executor = ConfiguredToolExecutor(
+            tools: [jq],
+            environment: ExecutableLocator.toolEnvironment,
+            fileTransferPolicy: policy
+        )
+        let notes = home.appendingPathComponent("Documents/notes.txt").path
+        for filter in [
+            #"import "auth" as $d {search:"~/.codex"}; $d"#,
+            #"include "x"; ."#,
+            #""auth" | modulemeta"#
+        ] {
+            #expect(throws: ToolValidationError.self) {
+                try executor.validate(toolID: jq.id, parameters: ["filter": .string(filter), "path": .string(notes)])
+            }
+        }
+        try executor.validate(toolID: jq.id, parameters: ["filter": .string(".items[] | .important"), "path": .string(notes)])
+    }
+
+    /// Many programs take a URL or a protocol where a file is expected:
+    /// ffprobe joins files with `concat:`, tesseract and pdftotext fetch
+    /// `http://`. Such a value is not shaped like a path, so nothing about it
+    /// can be checked, and a tool that runs without asking refuses it.
+    @Test func aToolThatRunsUnaskedRefusesURLsAndProtocols() throws {
+        let (home, policy) = try makeHomeWithDocumentsAllowed()
+        let probe = ToolDefinition(
+            id: "ffprobe_info",
+            name: "Media Info",
+            summary: "Describes a media file.",
+            executablePath: "/opt/homebrew/bin/ffprobe",
+            argumentPattern: ["{pattern}", "{path}"],
+            parameters: [
+                ToolParameter(name: "pattern", title: "Pattern", kind: .string, required: false),
+                ToolParameter(name: "path", title: "Path", kind: .string)
+            ],
+            capability: .readOnly,
+            timeoutSeconds: 5,
+            outputByteLimit: 4096
+        )
+        let secret = home.appendingPathComponent(".ssh/id_rsa").path
+        let notes = home.appendingPathComponent("Documents/notes.txt").path
+        for (allowed, refused) in [
+            (policy.allowedFolders, [
+                "concat:\(notes)|\(secret)",
+                "subfile,,start,0,end,1,,:\(secret)",
+                "cache:\(secret)",
+                "http://127.0.0.1:8080/list.txt",
+                "gopher://127.0.0.1:6379/_SET%20a%201",
+                // ffmpeg reads a protocol name without the slashes too.
+                "http:127.0.0.1:8080/list.txt"
+            ]),
+            // With the whole Mac allowed, a file URL some programs read as
+            // host "private" and others as the path /private/….
+            (["/"], ["file:/" + secret])
+        ] {
+            let executor = ConfiguredToolExecutor(
+                tools: [probe],
+                environment: ExecutableLocator.toolEnvironment,
+                fileTransferPolicy: FileTransferPathPolicy(homeDirectory: home.path, allowedFolders: allowed)
+            )
+            for value in refused {
+                #expect(throws: ToolValidationError.self, "\(value)") {
+                    try executor.validate(toolID: probe.id, parameters: ["path": .string(value)])
+                }
+            }
+            // A colon alone is ordinary text, and a file URL in an allowed
+            // folder is a path like any other.
+            try executor.validate(toolID: probe.id, parameters: ["pattern": .string("fix at 12:30"), "path": .string("file://" + notes)])
+        }
+    }
+
     /// A tool that asks first is not confined: the owner sees the path on the
     /// approval card and decides.
     @Test func aToolThatAsksFirstIsNotConfinedToAllowedFolders() throws {
@@ -1061,7 +1249,8 @@ struct FileTransferToolTests {
         let model = makeTestAppModel(userDefaults: defaults, toolStore: ToolRegistryStore(fileURL: storeURL))
 
         #expect(model.tools.isEmpty)
-        let builtInCount = FileTransferToolCatalog.builtInTools.count
+        // File Transfer plus the Skills tools (SPEC D90).
+        let builtInCount = FileTransferToolCatalog.builtInTools.count + SkillToolCatalog.builtInTools.count
         #expect(model.builtInCatalogTools.count == builtInCount)
         #expect(model.allTools.count == builtInCount)
         for tool in model.builtInCatalogTools {

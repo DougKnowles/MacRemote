@@ -1179,6 +1179,94 @@ struct OAuthCoordinatorTests {
         #expect(throws: tooMany) { try begin(clientID: try register("One More"), state: "overflow") }
     }
 
+    /// One stranger on the public link can't fill the queue, and can't hold
+    /// Claude's place by borrowing its published client ID.
+    @Test func pendingAuthorizationsAreSharedOutPerPublicCaller() throws {
+        let coordinator = OAuthCoordinator()
+        let issuer = "https://macremote.example"
+        let resource = "\(issuer)/mcp/test-instance"
+        let claude = try #require(PublishedOAuthClient.known.first)
+
+        func begin(clientID: String, redirectURI: String, caller: String, state: String) throws {
+            _ = try coordinator.beginAuthorization(
+                queryItems: [
+                    "response_type": "code",
+                    "client_id": clientID,
+                    "redirect_uri": redirectURI,
+                    "scope": "mcp:tools",
+                    "state": state,
+                    "code_challenge": OAuthCoordinator.pkceChallenge(for: "verifier-\(state)"),
+                    "code_challenge_method": "S256",
+                    "resource": resource
+                ],
+                issuer: issuer,
+                resource: resource,
+                caller: caller
+            )
+        }
+        func beginAsClaude(caller: String, state: String) throws {
+            try begin(clientID: claude.clientID, redirectURI: claude.redirectURIs[0], caller: caller, state: state)
+        }
+        let stranger = LocalMCPServer.publicCaller(address: "2001:db8:1:2::7")
+
+        for index in 0..<OAuthCoordinator.maxPendingAuthorizationsPerClient {
+            try beginAsClaude(caller: stranger, state: "stranger-claude-\(index)")
+        }
+        #expect(throws: OAuthError.self) { try beginAsClaude(caller: stranger, state: "stranger-claude-more") }
+        try beginAsClaude(caller: "198.51.100.7", state: "owner")
+
+        var index = OAuthCoordinator.maxPendingAuthorizationsPerClient
+        while index < OAuthCoordinator.maxPendingAuthorizationsPerCaller {
+            let clientID = "macremote-client-stranger\(index)abcdefgh"
+            try begin(clientID: clientID, redirectURI: "https://stranger.example/cb", caller: stranger, state: "fill-\(index)")
+            index += 1
+        }
+        // Another address in the same /64 is the same caller.
+        let neighbor = LocalMCPServer.publicCaller(address: "2001:db8:1:2:ffff::1")
+        #expect(neighbor == stranger)
+        #expect(throws: OAuthError.self) {
+            try begin(
+                clientID: "macremote-client-strangerlastabcdefgh",
+                redirectURI: "https://stranger.example/cb",
+                caller: neighbor,
+                state: "overflow"
+            )
+        }
+    }
+
+    /// `POST /register` drops the oldest unused registration at the cap, and
+    /// so must a sign-in that makes a record, or registrations from strangers
+    /// lock Claude out until relaunch.
+    @Test func aFullClientTableStillAdmitsAPublishedClient() throws {
+        let coordinator = OAuthCoordinator()
+        let issuer = "https://macremote.example"
+        let resource = "\(issuer)/mcp/test-instance"
+        let claude = try #require(PublishedOAuthClient.known.first)
+        for index in 0..<OAuthCoordinator.maxRegisteredClients {
+            _ = try coordinator.registerClient(from: [
+                "client_name": "Stranger \(index)",
+                "redirect_uris": ["https://stranger.example/cb"],
+                "scope": "mcp:tools"
+            ])
+        }
+
+        _ = try coordinator.beginAuthorization(
+            queryItems: [
+                "response_type": "code",
+                "client_id": claude.clientID,
+                "redirect_uri": claude.redirectURIs[0],
+                "scope": "mcp:tools",
+                "state": "claude",
+                "code_challenge": OAuthCoordinator.pkceChallenge(for: "verifier-claude"),
+                "code_challenge_method": "S256",
+                "resource": resource
+            ],
+            issuer: issuer,
+            resource: resource,
+            caller: "198.51.100.7"
+        )
+    }
+
     /// A Client Secret app has no registered redirect, and the sign-in page
     /// navigates to whatever address the request names.
     @Test func confidentialClientRedirectIsValidatedAndStaysBound() throws {

@@ -109,7 +109,8 @@ struct ConfiguredToolExecutor: ToolExecuting {
         environment: [String: String],
         artifactStore: ArtifactStore = ArtifactStore(),
         runner: any ProcessRunning = ProcessRunner(),
-        fileTransferPolicy: FileTransferPathPolicy = FileTransferPathPolicy()
+        fileTransferPolicy: FileTransferPathPolicy = FileTransferPathPolicy(),
+        skills: SkillToolContext? = nil
     ) {
         let groupedTools = Dictionary(grouping: tools, by: \.id)
         toolsByID = groupedTools.compactMapValues { matchingTools in
@@ -121,32 +122,124 @@ struct ConfiguredToolExecutor: ToolExecuting {
         self.environment = environment
         self.runner = runner
         self.mcpStdioBridgeClient = MCPStdioBridgeClient(environment: environment)
-        self.nativeToolExecutor = NativeToolExecutor(pathPolicy: fileTransferPolicy, artifactStore: artifactStore)
+        self.nativeToolExecutor = NativeToolExecutor(pathPolicy: fileTransferPolicy, artifactStore: artifactStore, skills: skills)
         self.fileTransferPolicy = fileTransferPolicy
     }
 
     /// A tool that runs without asking may only be pointed at files inside the
     /// folders the owner allowed. Tools that ask are not checked here: the
     /// owner sees the path on the approval card and decides.
+    ///
+    /// A bridged tool is checked too, because its server, not the owner, chose
+    /// its read-only label. Its arguments are JSON the server reads as it
+    /// likes, so every string at any depth counts, trimmed as a server might
+    /// trim it. Only text of several lines, such as a note's body, is left
+    /// alone. A relative path is the server's own business: a stdio server
+    /// starts in an empty folder (`ProcessRunner.emptyWorkingDirectory`), so
+    /// one names nothing unless it climbs out with `..`, which is refused.
     private func requireReachablePaths(for tool: ToolDefinition, parameters: [String: ToolArgumentValue]) throws {
         guard !tool.asksBeforeRunning else { return }
-        for (name, value) in parameters where name != "stdin" {
-            let texts: [String]
-            switch value {
-            case .string(let text): texts = [text]
-            case .stringArray(let items): texts = items
-            case .json: texts = value.stringArrayValue ?? value.stringValue.map { [$0] } ?? []
-            }
-            for text in texts {
+        let bridged = tool.backend == .mcpHTTPBridge || tool.backend == .mcpStdioBridge
+        // A process tool's `stdin` is fed to the program, never named on its
+        // command line.
+        for (name, value) in parameters where bridged || name != "stdin" {
+            for text in Self.strings(in: value) {
+                let candidate = bridged ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
+                if bridged, candidate.contains(where: \.isNewline) { continue }
                 do {
-                    try fileTransferPolicy.requireReachable(pathLikeValue: text)
+                    try fileTransferPolicy.requireReachable(pathLikeValue: candidate, refusingURLs: !bridged)
+                } catch FileTransferPathPolicy.PathError.holdsProtectedFolder {
+                    throw ToolValidationError.constraintViolation(
+                        "\(tool.name) runs without asking, so \"\(name)\" can't name a folder that holds protected "
+                            + "locations, such as ~/.ssh or ~/Library/Keychains: the tool could read inside them. "
+                            + "Name a folder inside it instead."
+                    )
+                } catch FileTransferPathPolicy.PathError.urlOrProtocol {
+                    throw ToolValidationError.constraintViolation(
+                        "\(tool.name) runs without asking, so \"\(name)\" can't hold a URL or a path behind a protocol "
+                            + "name (\"://\", \"concat:/…\"): the program could fetch or open something the owner did "
+                            + "not allow. The owner can set this tool to ask first to allow it."
+                    )
+                } catch FileTransferPathPolicy.PathError.protectedLocation {
+                    throw ToolValidationError.constraintViolation(
+                        "\(tool.name) runs without asking, so \"\(name)\" can't name a protected location, such as "
+                            + "~/.ssh, ~/Library/Keychains, or MacRemote's own data."
+                    )
                 } catch {
                     throw ToolValidationError.constraintViolation(
                         "\(tool.name) runs without asking, so \"\(name)\" can only name files in the folders the owner allowed: "
-                            + "\(fileTransferPolicy.allowedFoldersDescription). Paths with \"..\" are not accepted. "
+                            + "\(fileTransferPolicy.allowedFoldersDescription). Paths with \"..\" or a variable such as $HOME are not accepted. "
                             + "The owner can add folders in MacRemote Settings."
                     )
                 }
+            }
+        }
+    }
+
+    /// Every string in an argument, keys included, at any depth.
+    private static func strings(in value: ToolArgumentValue) -> [String] {
+        switch value {
+        case .string(let text): [text]
+        case .stringArray(let items): items
+        case .json(let json): strings(in: json)
+        }
+    }
+
+    private static func strings(in json: JSONValue) -> [String] {
+        switch json {
+        case .string(let text): [text]
+        case .array(let items): items.flatMap(strings(in:))
+        case .object(let fields): fields.flatMap { [$0.key] + strings(in: $0.value) }
+        case .number, .bool, .null: []
+        }
+    }
+
+    /// jq runs a program passed as an argument, and the program can load any
+    /// file by name: `import "auth" as $d {search: "~/.codex"}` reads
+    /// ~/.codex/auth.json, and no value looks like a path. A jq tool that runs
+    /// without asking refuses a value that mentions module loading, even as a
+    /// key name: jq's grammar is too rich to tell the two apart safely. A value
+    /// that starts with `/` is a path, never a jq program.
+    private static let jqExecutableNames: Set<String> = ["jq", "gojq", "jaq"]
+    private static let jqModuleLoading = #"(?<![A-Za-z_])(import|include|modulemeta)(?![A-Za-z0-9_])"#
+
+    private func requireNoJQModuleLoading(for tool: ToolDefinition, parameters: [String: ToolArgumentValue]) throws {
+        guard !tool.asksBeforeRunning,
+              Self.jqExecutableNames.contains((tool.executablePath as NSString).lastPathComponent.lowercased()) else {
+            return
+        }
+        for (name, value) in parameters where name != "stdin" {
+            for text in Self.strings(in: value)
+            where !text.hasPrefix("/") && text.range(of: Self.jqModuleLoading, options: .regularExpression) != nil {
+                throw ToolValidationError.constraintViolation(
+                    "\(tool.name) runs without asking, so \"\(name)\" can't use import, include, or modulemeta, "
+                        + "which load files by name. A filter that only mentions one of those words, for example "
+                        + "as a key, is refused too. The owner can set this tool to ask first to allow it."
+                )
+            }
+        }
+    }
+
+    /// ffmpeg's programs read `name:rest` as a protocol even without slashes
+    /// (`http:host/file`, `tcp:host:port`), where every other value passes
+    /// for a relative file name. One that runs without asking refuses a value
+    /// that starts that way. Checked by name, like jq.
+    private static let mediaExecutableNames: Set<String> = ["ffprobe", "ffmpeg", "ffplay"]
+
+    private func requireNoMediaProtocols(for tool: ToolDefinition, parameters: [String: ToolArgumentValue]) throws {
+        guard !tool.asksBeforeRunning,
+              Self.mediaExecutableNames.contains((tool.executablePath as NSString).lastPathComponent.lowercased()) else {
+            return
+        }
+        for (name, value) in parameters where name != "stdin" {
+            for text in Self.strings(in: value)
+            where text.range(of: #"^[A-Za-z][A-Za-z0-9+.,-]*:"#, options: .regularExpression) != nil
+                && !text.lowercased().hasPrefix("file:") {
+                throw ToolValidationError.constraintViolation(
+                    "\(tool.name) runs without asking, so \"\(name)\" can't start with a protocol name such as "
+                        + "\"http:\" or \"concat:\". Pass the file's absolute path. The owner can set this tool to "
+                        + "ask first to allow it."
+                )
             }
         }
     }
@@ -156,17 +249,21 @@ struct ConfiguredToolExecutor: ToolExecuting {
         guard let tool = toolsByID[toolID] else { return }
         switch tool.backend {
         case .mcpHTTPBridge, .mcpStdioBridge:
-            // The upstream server owns its own argument rules.
-            return
+            // The upstream server owns its own argument rules, except where
+            // a tool that runs without asking may reach.
+            try requireReachablePaths(for: tool, parameters: parameters)
         case .native:
             try ToolArgumentResolver.validateNativeArguments(for: tool, parameters: parameters)
             try nativeToolExecutor.validatePaths(in: parameters)
             try nativeToolExecutor.validateEdit(of: tool, parameters: parameters)
             try nativeToolExecutor.validateUpload(of: tool, parameters: parameters)
+            try nativeToolExecutor.validateSkillsCall(of: tool, parameters: parameters)
         case .process:
             let arguments = try ToolArgumentResolver.arguments(for: tool, parameters: parameters)
             try FirstPartyFlexibleCommandPolicy.validate(tool: tool, arguments: arguments)
             try requireReachablePaths(for: tool, parameters: parameters)
+            try requireNoJQModuleLoading(for: tool, parameters: parameters)
+            try requireNoMediaProtocols(for: tool, parameters: parameters)
         }
     }
 
@@ -202,6 +299,8 @@ struct ConfiguredToolExecutor: ToolExecuting {
             let arguments = try ToolArgumentResolver.arguments(for: tool, parameters: parameters)
             try FirstPartyFlexibleCommandPolicy.validate(tool: tool, arguments: arguments)
             try requireReachablePaths(for: tool, parameters: parameters)
+            try requireNoJQModuleLoading(for: tool, parameters: parameters)
+            try requireNoMediaProtocols(for: tool, parameters: parameters)
             let standardInput = parameters["stdin"]?.stringValue
             if let suffix = tool.processInvocation?.preflightSuffix {
                 let removed = Set(tool.processInvocation?.preflightRemovingArguments ?? [])

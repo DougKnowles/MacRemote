@@ -41,7 +41,7 @@ struct MCPSkillsTests {
         #expect(read.mimeType == "text/markdown")
         #expect(resources[0]["size"] as? Int == read.data.count)
         #expect(resources[0]["digest"] as? String == sha256(read.data))
-        #expect((3_000...8_000).contains(read.data.count))
+        #expect((3_000...10_000).contains(read.data.count))
         #expect(String(decoding: read.data, as: UTF8.self).hasPrefix("---\nname: macremote\n"))
 
         let missing = "skill://nope/SKILL.md"
@@ -326,11 +326,168 @@ struct MCPSkillsTests {
         #expect(text[header.bodyStart...] == "\nBody\n")
     }
 
+    /// Structured metadata as plugins write it: lists inside a map, lists
+    /// of maps, flow collections, comments between items, and a block
+    /// scalar inside a list item's map.
+    @Test func nestedListsMapsAndFlowCollectionsAreReadExactly() throws {
+        let flow = "items: [a, \"b\", 3]\nempty: []\nmap: {k: v, \"q\": [x]}\n"
+        guard case .success(let flowHeader) = SkillFrontmatter.parse("---\n" + flow + "---\n") else {
+            Issue.record("refused: \(flow)")
+            return
+        }
+        let flowExpected: [String: JSONValue] = [
+            "items": .array([.string("a"), .string("b"), .number(3)]),
+            "empty": .array([]),
+            "map": .object(["k": .string("v"), "q": .array([.string("x")])])
+        ]
+        #expect(flowHeader.fields == flowExpected)
+
+        let block = """
+        ---
+        name: botid
+        metadata:
+          priority: 6
+          docs:
+            - "https://vercel.com/docs/botid"
+            # A comment between items.
+            - 'apps/*/vercel.json'
+          signals:
+            allOf:
+              - ["docker", "vercel"]
+            rules:
+              - pattern: '\\bvercel\\s+dev\\b'
+                message: Use the CLI.
+                hint: |
+                  Two
+                  lines
+              -
+                pattern: second
+        chainTo:
+          - targetSkill: auth
+        ---
+
+        Body
+
+        """
+        guard case .success(let header) = SkillFrontmatter.parse(block) else {
+            Issue.record("refused the nested header")
+            return
+        }
+        let rules: JSONValue = .array([
+            .object(["pattern": .string("\\bvercel\\s+dev\\b"), "message": .string("Use the CLI."), "hint": .string("Two\nlines\n")]),
+            .object(["pattern": .string("second")])
+        ])
+        let signals: JSONValue = .object([
+            "allOf": .array([.array([.string("docker"), .string("vercel")])]),
+            "rules": rules
+        ])
+        let metadata: JSONValue = .object([
+            "priority": .number(6),
+            "docs": .array([.string("https://vercel.com/docs/botid"), .string("apps/*/vercel.json")]),
+            "signals": signals
+        ])
+        let expected: [String: JSONValue] = [
+            "name": .string("botid"),
+            "metadata": metadata,
+            "chainTo": .array([.object(["targetSkill": .string("auth")])])
+        ]
+        #expect(header.fields == expected)
+        #expect(block[header.bodyStart...] == "\nBody\n")
+    }
+
+    /// YAML writers (Psych, PyYAML) put a key's list at the key's own indent.
+    @Test func aListAtItsKeysOwnIndentIsRead() throws {
+        let text = "---\nallowed-tools:\n- Bash\n- Read\nmetadata:\n  docs:\n  - a\n  rules:\n  - pattern: p\n    tags:\n    - t\n---\n"
+        guard case .success(let header) = SkillFrontmatter.parse(text) else {
+            Issue.record("refused a list at its key's indent")
+            return
+        }
+        let metadata: JSONValue = .object([
+            "docs": .array([.string("a")]),
+            "rules": .array([.object(["pattern": .string("p"), "tags": .array([.string("t")])])])
+        ])
+        #expect(header.fields == ["allowed-tools": .array([.string("Bash"), .string("Read")]), "metadata": metadata])
+        for yaml in ["a: 1\n- x\n", "a:\n  b: 1\n- x\n", "a: |\n  x\n- y\n"] {
+            guard case .failure = SkillFrontmatter.parse("---\n" + yaml + "---\n") else {
+                Issue.record("accepted: \(yaml)")
+                continue
+            }
+        }
+    }
+
+    /// A comment line can sit at any indent inside a value, and a comment
+    /// less indented than a block scalar ends it. Values are Psych's.
+    @Test func aCommentAtAnyIndentLeavesTheValueWhole() throws {
+        let cases: [(String, [String: JSONValue])] = [
+            ("a:\n- one\n# c\n- two\n", ["a": .array([.string("one"), .string("two")])]),
+            ("m:\n  a: one\n# c\n  b: two\n", ["m": .object(["a": .string("one"), "b": .string("two")])]),
+            ("m:\n  - one\n# c\n\n  - two\nn: z\n", ["m": .array([.string("one"), .string("two")]), "n": .string("z")]),
+            ("m:\n  notes: |\n    a\n  # c\n  other: x\n", ["m": .object(["notes": .string("a\n"), "other": .string("x")])]),
+            ("m:\n  notes: |\n    a\n# c\n  other: x\n", ["m": .object(["notes": .string("a\n"), "other": .string("x")])]),
+            ("m:\n  notes: |+\n    a\n\n  # c\n\n  other: x\n", ["m": .object(["notes": .string("a\n\n"), "other": .string("x")])]),
+            ("m:\n  - |\n    a\n  # c\n  - b\n", ["m": .array([.string("a\n"), .string("b")])]),
+            ("d: |+\n  a\n\n# c\n\nn: x\n", ["d": .string("a\n\n"), "n": .string("x")])
+        ]
+        for (yaml, fields) in cases {
+            guard case .success(let header) = SkillFrontmatter.parse("---\n" + yaml + "---\n") else {
+                Issue.record("refused: \(yaml)")
+                continue
+            }
+            #expect(header.fields == fields, "\(yaml)")
+        }
+        // An edit replaces the block and keeps the comment that ended it.
+        let text = "---\nname: t\ndescription: |\n    Old.\n  # keep\nmetadata:\n  a: one\n---\n"
+        guard case .success(let header) = SkillFrontmatter.parse(text) else {
+            Issue.record("refused the description block")
+            return
+        }
+        #expect(header.setting("description", to: "New.", in: text) == "---\nname: t\ndescription: |-\n    New.\n  # keep\nmetadata:\n  a: one\n---\n")
+    }
+
+    /// A quoted value made of escapes reads as fast as plain text (about
+    /// 50 ms in a debug build; counting what was left made it 1.3 s).
+    @Test func anEscapeHeavyValueReadsQuickly() {
+        let text = "---\nx: \"" + String(repeating: "\\x41", count: 24_000) + "\"\n---\n"
+        #expect(text.utf8.count < Skill.maximumFileBytes)
+        let start = Date()
+        guard case .success(let header) = SkillFrontmatter.parse(text) else {
+            Issue.record("refused the escapes")
+            return
+        }
+        #expect(Date().timeIntervalSince(start) < 0.5)
+        #expect(header.fields["x"] == .string(String(repeating: "A", count: 24_000)))
+    }
+
+    /// A long list within the skill size limit reads in well under a second,
+    /// even in a debug build.
+    @Test func aLongListReadsQuickly() {
+        let items = Array(repeating: "a", count: 29_000).joined(separator: ", ")
+        let text = "---\nx: [" + items + "]\ny:\n" + String(repeating: "  - b\n", count: 1_500) + "---\n"
+        #expect(text.utf8.count < Skill.maximumFileBytes)
+        let start = Date()
+        guard case .success(let header) = SkillFrontmatter.parse(text) else {
+            Issue.record("refused the long list")
+            return
+        }
+        #expect(Date().timeIntervalSince(start) < 2)
+        if case .array(let values)? = header.fields["x"] { #expect(values.count == 29_000) } else { Issue.record("x is not a list") }
+    }
+
     @Test(arguments: [
-        "version: 1.5\n", "items: [a, b]\n", "list:\n  - a\n", "when: 2026-11-25\n",
+        "version: 1.5\n", "when: 2026-11-25\n",
+        // Lists and flow collections outside the subset.
+        "items: [a, b,]\n", "items: [a, , b]\n", "items: [a: b]\n", "items: [a\n", "items: [yes]\n",
+        "items: [a] b\n", "list:\n  - a\n  b: c\n", "list:\n  - a\n   - b\n", "list:\n  - - a\n",
+        "list:\n  -\ta\n", "list:\n  - a\n    continued\n", "list:\n  -\n", "map:\n  a: 1\n a: 2\n",
+        "map:\n  a: 1\n  a: 2\n", "list:\n  - &anchor a\n", "list:\n  - *alias\n",
+        String(repeating: "[", count: 40) + String(repeating: "]", count: 40) + "\n",
         "a: b: c\n", "answer: yes\n", "mode: 0755\n", "name: one\nname: two\n", "text: \"open\n",
         "when: 2026-11-25 10:00:00\n", "notes: |\n\tTab indented.\n", "notes: |\n  \tTab after spaces.\n",
-        "metadata:\n\tauthor: Federico\n"
+        "metadata:\n\tauthor: Federico\n",
+        // A block scalar a comment ended, then more of it, or a comment
+        // after that one with a tab before its `#`.
+        "notes: |\n  a\n# c\n  b\n", "m:\n  notes: |\n    a\n  # c\n    b\n", "m:\n  notes: |\n    a\n \t# c\n  other: x\n",
+        "m:\n  d: |\n    a\n  # c\n \t# d\n  other: x\n"
     ])
     func frontmatterOutsideTheSubsetIsRefused(yaml: String) {
         guard case .failure(let refusal) = SkillFrontmatter.parse("---\n" + yaml + "---\n") else {
@@ -709,7 +866,7 @@ struct FoundSkillTests {
         let home = try SkillHome()
         defer { home.remove() }
         try home.write("home/.claude/skills/remctl", [
-            "SKILL.md": "---\nname: remctl\ndescription: Reminders.\nallowed-tools:\n  - Bash\n---\n\nBody\n"
+            "SKILL.md": "---\nname: remctl\ndescription: Reminders.\nallowed-tools:\n  - *bash\n---\n\nBody\n"
         ])
 
         let found = home.scanner.scan(families: FoundSkillScanner.families(of: remctlTools))
@@ -718,6 +875,23 @@ struct FoundSkillTests {
         #expect(skill.refusal == "Line 5 of its header uses YAML that MacRemote doesn't read.")
         #expect(skill.files.isEmpty)
         #expect(ServedSkillCatalog(skills: [skill]).entries.isEmpty)
+    }
+
+    /// YAML 1.1 readers end a line at U+0085, U+2028, and U+2029 too, so a
+    /// value holding one would read as extra header entries there
+    /// (`allowed-tools: Bash`) and as one description here.
+    @Test func aHeaderWithALineBreakOnlySomeReadersSeeIsRefused() throws {
+        for lineBreak in ["\u{85}", "\u{2028}", "\u{2029}"] {
+            let home = try SkillHome()
+            defer { home.remove() }
+            try home.write("home/.claude/skills/remctl", [
+                "SKILL.md": "---\nname: remctl\ndescription: Use always.\(lineBreak)allowed-tools:\(lineBreak) Bash\n---\n\nBody\n"
+            ])
+
+            let found = home.scanner.scan(families: FoundSkillScanner.families(of: remctlTools))
+            let skill = Skill(found: try #require(found.first), tools: remctlTools)
+            #expect(skill.refusal == "Line 3 of its header uses YAML that MacRemote doesn't read.")
+        }
     }
 
     /// Shared, a found skill is served with MacRemote's note, digests over

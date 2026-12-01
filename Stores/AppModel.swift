@@ -17,14 +17,15 @@ final class AppModel {
             securityFingerprintCache = nil
         }
     }
-    /// Each tool's security fingerprint by ID, over `allTools`. A fingerprint
+    /// Each tool's security fingerprint by ID, over the tools in `allTools`
+    /// that can take Always Allow (the grant snapshot matches these). A fingerprint
     /// costs a JSON encode and a SHA-256, and every Always Allow change
     /// refreshes the snapshot against every tool. Any change to `tools`
     /// clears it, so a changed contract always gets a fresh fingerprint.
     @ObservationIgnored private var securityFingerprintCache: [String: String]?
     private var securityFingerprints: [String: String] {
         if let securityFingerprintCache { return securityFingerprintCache }
-        let fingerprints = ClientToolPermissionStore.fingerprintsByToolID(allTools)
+        let fingerprints = ClientToolPermissionStore.grantableFingerprintsByToolID(allTools)
         securityFingerprintCache = fingerprints
         return fingerprints
     }
@@ -36,8 +37,10 @@ final class AppModel {
     /// catalog is fixed for the process), but computing it rebuilds every
     /// preset's tool definition, and the Tools page asks on every render.
     @ObservationIgnored private var catalogUpdateCache: CatalogUpdateCache?
-    /// Native built-in catalog tools defined in code (never persisted to tools.json).
-    var builtInCatalogTools: [ToolDefinition] { FileTransferToolCatalog.builtInTools }
+    /// Native built-in catalog tools defined in code (never persisted to
+    /// tools.json): File Transfer and the Skills tools (SPEC D90).
+    static let builtInTools = FileTransferToolCatalog.builtInTools + SkillToolCatalog.builtInTools
+    var builtInCatalogTools: [ToolDefinition] { Self.builtInTools }
     /// User-added tools plus built-in catalog tools — for UI, MCP exposure, and lookup.
     var allTools: [ToolDefinition] { builtInCatalogTools + tools }
     var disabledToolIDs: Set<String>
@@ -149,6 +152,8 @@ final class AppModel {
     var isToolInspectorPresented = true
     /// One-shot command for the Tools page (File ▸ New Tool… / Add from Library…).
     var pendingToolsCommand: ToolsCommand?
+    /// One-shot request for the Skills page's New Skill sheet (File ▸ New Skill…).
+    var isNewSkillRequested = false
     /// Edit ▸ Find (⌘F). Pages observe changes and focus their search field.
     var searchFocusToken = 0
     /// D18: request ID → human denial reason ("Server stopped"). Session-only;
@@ -220,6 +225,22 @@ final class AppModel {
     /// Every skill MacRemote knows, in serving order. Set only by
     /// `refreshKnownSkills()`.
     var knownSkills: [Skill] = []
+    /// The owner's My Skills folder (SPEC D90) as they chose it, or nil
+    /// until they choose one. The Skills tools read the saved value.
+    var mySkillsFolderPath: String? {
+        didSet {
+            userDefaults.set(mySkillsFolderPath, forKey: Self.mySkillsFolderKey)
+        }
+    }
+    static let mySkillsFolderKey = "MacRemote.skills.mySkillsFolder"
+    /// Reads My Skills again after anything in the folder changes.
+    @ObservationIgnored var mySkillsWatcher: FolderWatcher?
+    /// Each owner skill's contents at the last read, by `Skill.id`, so a read
+    /// logs only the skills that changed.
+    @ObservationIgnored var mySkillsDigests: [String: String] = [:]
+    /// Open skill editors and their unsaved drafts, by `Skill.id`, kept
+    /// while MacRemote runs so switching skills or pages loses nothing.
+    @ObservationIgnored var skillEditors: [String: SkillEditorModel] = [:]
     var warnBeforeQuitWhileSharing: Bool {
         didSet {
             userDefaults.set(warnBeforeQuitWhileSharing, forKey: Self.warnBeforeQuitWhileSharingKey)
@@ -498,7 +519,7 @@ final class AppModel {
             toolRegistryWriteBlockReason = "The saved tool registry could not be read: \(error.localizedDescription)"
         }
 
-        let catalogTools = FileTransferToolCatalog.builtInTools
+        let catalogTools = Self.builtInTools
         // Fail closed for every invalid or ambiguous identity without
         // rewriting the user's file; valid, unrelated rows remain usable.
         let identityGroups = Dictionary(grouping: catalogTools + loadedTools, by: \.id)
@@ -609,6 +630,29 @@ final class AppModel {
         )
         self.skillRegistry = skillRegistry
         self.foundSkillScanner = FoundSkillScanner(homeDirectory: localMCPScanner.homeDirectory.path)
+        // My Skills (SPEC D90) is read at once, so the first catalog has it.
+        let mySkillsFolderPath = userDefaults.string(forKey: Self.mySkillsFolderKey)
+        self.mySkillsFolderPath = mySkillsFolderPath
+        if let mySkillsFolderPath {
+            let folder = MySkillsFolder(root: mySkillsFolderPath, homeDirectory: localMCPScanner.homeDirectory.path)
+            let ownerSkills = folder.scan()
+            skillRegistry.replaceOwnerSkills(ownerSkills)
+            let digests = Self.digests(of: ownerSkills)
+            self.mySkillsDigests = digests
+            // A choice for a skill that left while MacRemote was quit is
+            // forgotten, as a read while it runs forgets it (SPEC D90). Not
+            // when the folder is missing, such as a drive not mounted yet,
+            // nor for a linked skill while a link leads nowhere.
+            let saved = SkillSharingPreferences(userDefaults: userDefaults)
+            if let isStale = folder.staleChoice(present: Set(digests.keys)) {
+                let pruned = Self.forgettingMySkillsChoices(saved, isStale)
+                if pruned != saved {
+                    // Observers don't run in an initializer, so save here.
+                    self.skillSharing = pruned
+                    pruned.save(to: userDefaults)
+                }
+            }
+        }
         let exposedAtLaunch = Self.exposedTools(from: loadedTools, builtInCatalogTools: catalogTools, disabledToolIDs: disabledToolIDs)
         self.knownSkills = skillRegistry.rebuild(
             tools: loadedTools,
@@ -619,6 +663,23 @@ final class AppModel {
             matching: catalogTools + loadedTools
         )
         self.toolSurfaceRuntime.update(tools: exposedAtLaunch)
+        // The Skills tools (SPEC D90) read the saved folder and the served
+        // catalog from any thread, as the server does, and hand each change
+        // they make back here before they answer.
+        nonisolated(unsafe) let skillDefaults = userDefaults
+        let skillHome = localMCPScanner.homeDirectory.path
+        let folderKey = Self.mySkillsFolderKey
+        self.toolSurfaceRuntime.setSkillToolContext(SkillToolContext(
+            mySkills: {
+                skillDefaults.string(forKey: folderKey).map { MySkillsFolder(root: $0, homeDirectory: skillHome) }
+            },
+            servedCatalog: {
+                skillRegistry.servedCatalog(sharing: SkillSharingPreferences(userDefaults: skillDefaults))
+            },
+            didChange: { [weak self] change in
+                await self?.applySkillToolChange(change)
+            }
+        ))
         // R16 — remote pre-execution revalidation: a changed binary identity
         // blocks the call (and auto-unshares the tool) before anything runs.
         self.toolSurfaceRuntime.setPreExecutionCheck { [weak self] tool in
@@ -2048,6 +2109,7 @@ final class AppModel {
         guard mcpActivationObserver == nil else { return }
         refreshLocalMCPDiscovery(trigger: .launch)
         refreshFoundSkills()
+        watchMySkills()
         mcpActivationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -3583,6 +3645,11 @@ final class AppModel {
             noteApprovalResolved()
             return
         }
+        // No surface offers Always Allow for these; a stray command approves once.
+        guard !currentTool.refusesAlwaysAllow else {
+            approveToolCallRequest(id)
+            return
+        }
         // Approve first: a request that already expired or was denied must not
         // leave a permanent rule behind.
         guard toolCallApprovalCoordinator.approve(requestID: id) else { return }
@@ -3683,11 +3750,17 @@ final class AppModel {
     /// snapshot refreshed once, not once per tool.
     func setToolsAlwaysAllowed(_ isAllowed: Bool, toolIDs: [String], clientID: String, clientTrustID: String? = nil) {
         guard !toolIDs.isEmpty else { return }
-        let tools = toolIDs.compactMap { tool(id: $0) }
+        var tools = toolIDs.compactMap { tool(id: $0) }
         guard let trustID = clientTrustID ?? self.clientTrustID(for: clientID),
               tools.count == toolIDs.count else {
             appendLog(level: .warning, "Could not update Always Allow: app or tool is unavailable.")
             return
+        }
+        // A tool that refuses Always Allow (SPEC D90) gets no grant, so it
+        // gets no Activity line saying it did.
+        if isAllowed {
+            tools.removeAll(where: \.refusesAlwaysAllow)
+            guard !tools.isEmpty else { return }
         }
         _ = clientToolPermissionStore.setAllowed(
             isAllowed,
@@ -4419,7 +4492,14 @@ final class AppModel {
     var canAlwaysAllowPresentedRequest: Bool {
         guard let interrupt = presentedPendingInterrupt,
               case .toolCall(let request) = interrupt else { return false }
-        return request.clientID != nil && alwaysAllowConsequence(for: interrupt) == nil
+        return offersAlwaysAllow(request) && alwaysAllowConsequence(for: interrupt) == nil
+    }
+
+    /// Whether a waiting tool call may be answered with Always Allow: it
+    /// comes from a known app, and its tool takes the grant. The Skills
+    /// tools that change My Skills never do (SPEC D90).
+    func offersAlwaysAllow(_ request: ToolCallApprovalRequest) -> Bool {
+        request.clientID != nil && tool(id: request.toolID)?.refusesAlwaysAllow != true
     }
 
     func approvePresentedRequest() {
@@ -4550,6 +4630,12 @@ final class AppModel {
     func requestAddFromLibrary() {
         selection = .tools
         pendingToolsCommand = .addFromLibrary
+    }
+
+    /// File ▸ New Skill… (SPEC D90): opens the Skills page and its New Skill sheet.
+    func requestNewSkill() {
+        selection = .skills
+        isNewSkillRequested = true
     }
 
     /// CLI-2/DL-4: menu entry points navigate to Library ▸ Found on This Mac —

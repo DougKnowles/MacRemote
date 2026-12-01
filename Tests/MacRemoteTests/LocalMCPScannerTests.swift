@@ -880,6 +880,37 @@ struct LocalMCPScannerTests {
         #expect(Set(candidates.compactMap(\.canonicalRuntimeIdentity)).count == 2)
     }
 
+    /// A literal credential in a config's headers would be copied into
+    /// tools.json in plain text, so the import is refused instead.
+    @Test func literalCredentialHeadersAreNotImported() async throws {
+        let home = try Self.makeTempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let claudeConfig = home.appendingPathComponent(
+            "Library/Application Support/Claude/claude_desktop_config.json"
+        )
+        try FileManager.default.createDirectory(
+            at: claudeConfig.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let token = "ghp_" + String(repeating: "a1B2", count: 9)
+        try Data("""
+        {"mcpServers":{
+          "basic":{"url":"http://127.0.0.1:9001/mcp","headers":{"Authorization":"Basic dXNlcjpwYXNz"}},
+          "cookie":{"url":"http://127.0.0.1:9002/mcp","headers":{"Cookie":"session=abc"}},
+          "github":{"url":"http://127.0.0.1:9003/mcp","headers":{"X-GitHub":"\(token)"}},
+          "plain":{"url":"http://127.0.0.1:9004/mcp","headers":{"Accept":"application/json"}}
+        }}
+        """.utf8).write(to: claudeConfig)
+
+        let scanner = LocalMCPScanner(homeDirectory: home, executablePath: { _ in nil })
+        let candidates = await scanner.scan(includeRemote: false, probe: false, includeRuntimeSources: false)
+        let reasons = Dictionary(uniqueKeysWithValues: candidates.map { ($0.displayName, $0.reason) })
+        for name in ["basic", "cookie", "github"] {
+            #expect(reasons[name]??.contains("secret-looking") == true, "\(name)")
+        }
+        #expect(reasons["plain"] == .some(nil))
+    }
+
     @Test func bridgeToolsReserveExactCuratedIDsWithoutHashingTheWholeNamespace() throws {
         var candidate = LocalMCPServerCandidate(
             id: "test.utilities",

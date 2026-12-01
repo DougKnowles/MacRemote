@@ -3,6 +3,9 @@ import Foundation
 /// Persists Always Allow grants by stable OAuth trust identity and the exact
 /// security contract of a tool. OAuth client IDs and bearer-token state are not
 /// accepted by the v2 grant API, so reconnects and token rotation are inert.
+/// A tool that `refusesAlwaysAllow` (SPEC D90) gets no grant from any write
+/// here and matches none on any read, so every surface built on the store
+/// sees it as asking every time.
 final class ClientToolPermissionStore: @unchecked Sendable {
     private static let storageKey = "MacRemote.clientToolPermissions.v2"
 
@@ -26,6 +29,9 @@ final class ClientToolPermissionStore: @unchecked Sendable {
     }
 
     func isAllowed(clientTrustID: String, tool: ToolDefinition) -> Bool {
+        // A tool that refuses Always Allow (SPEC D90) asks every time, even
+        // if a grant for it was written somehow.
+        guard !tool.refusesAlwaysAllow else { return false }
         let grant = Grant(toolID: tool.id, fingerprint: tool.securityFingerprint)
         return lock.withLock {
             grantsByClientTrustID[clientTrustID]?.contains(grant) == true
@@ -51,7 +57,7 @@ final class ClientToolPermissionStore: @unchecked Sendable {
     ) -> [String: Set<String>] {
         let toolIDs = Set(tools.map(\.id))
         let newGrants = isAllowed
-            ? tools.map { Grant(toolID: $0.id, fingerprint: $0.securityFingerprint) }
+            ? tools.filter { !$0.refusesAlwaysAllow }.map { Grant(toolID: $0.id, fingerprint: $0.securityFingerprint) }
             : []
         return lock.withLock {
             // Revoking a semantic tool clears stale generations as well.
@@ -76,7 +82,7 @@ final class ClientToolPermissionStore: @unchecked Sendable {
         clientTrustID: String
     ) -> [String: Set<String>] {
         lock.withLock {
-            let grants = Set(tools.map {
+            let grants = Set(tools.filter { !$0.refusesAlwaysAllow }.map {
                 Grant(toolID: $0.id, fingerprint: $0.securityFingerprint)
             })
             if grants.isEmpty {
@@ -96,7 +102,7 @@ final class ClientToolPermissionStore: @unchecked Sendable {
         lock.withLock {
             let grants = grantsByClientTrustID[clientTrustID] ?? []
             return Set(tools.compactMap { tool in
-                grants.contains(Grant(toolID: tool.id, fingerprint: tool.securityFingerprint))
+                !tool.refusesAlwaysAllow && grants.contains(Grant(toolID: tool.id, fingerprint: tool.securityFingerprint))
                     ? tool.id
                     : nil
             })
@@ -152,11 +158,13 @@ final class ClientToolPermissionStore: @unchecked Sendable {
     }
 
     func snapshot(matching tools: [ToolDefinition]) -> [String: Set<String>] {
-        snapshot(matching: Self.fingerprintsByToolID(tools))
+        snapshot(matching: Self.grantableFingerprintsByToolID(tools))
     }
 
     /// The grants that still match each tool's current fingerprint. Callers
-    /// that refresh often pass fingerprints they computed once per tool list.
+    /// that refresh often pass fingerprints they computed once per tool list
+    /// with `grantableFingerprintsByToolID`, so a tool that refuses Always
+    /// Allow never shows a grant.
     func snapshot(matching fingerprintsByToolID: [String: String]) -> [String: Set<String>] {
         lock.withLock {
             grantsByClientTrustID.compactMapValues { grants in
@@ -172,6 +180,13 @@ final class ClientToolPermissionStore: @unchecked Sendable {
     /// it does when the server looks a tool up.
     static func fingerprintsByToolID(_ tools: [ToolDefinition]) -> [String: String] {
         Dictionary(tools.map { ($0.id, $0.securityFingerprint) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The fingerprints a grant can match: every tool except those that
+    /// refuse Always Allow (SPEC D90), whose grants the store never keeps
+    /// and never reports, even one written before that rule.
+    static func grantableFingerprintsByToolID(_ tools: [ToolDefinition]) -> [String: String] {
+        fingerprintsByToolID(tools.filter { !$0.refusesAlwaysAllow })
     }
 
     // MARK: - Persistence

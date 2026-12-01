@@ -1028,7 +1028,7 @@ struct WelcomeView: View {
     /// Offered for every tool call from a known app. Tools that ask every time
     /// by default are not excluded — they carry a heavier consent line instead.
     private func alwaysAllowAction(for interrupt: PendingInterrupt) -> (() -> Void)? {
-        guard case .toolCall(let request) = interrupt, request.clientID != nil else { return nil }
+        guard case .toolCall(let request) = interrupt, appModel.offersAlwaysAllow(request) else { return nil }
         return { resolve(interrupt, word: "Approved", role: .ready) { appModel.approveToolCallForever(request.id) } }
     }
 

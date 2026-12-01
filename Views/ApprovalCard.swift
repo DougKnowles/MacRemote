@@ -441,10 +441,15 @@ struct ApprovalCard: View {
 /// Every argument of a waiting tool call, in full. Each value sits in its own
 /// box so text inside one value cannot pass for another argument, and the
 /// list scrolls instead of shortening anything: the owner approves exactly
-/// what is shown.
+/// what is shown. When the list holds more than its box shows, a line under
+/// it says so, with the count: blank lines or filler arguments must not push
+/// the part that matters out of sight unnoticed.
 struct ApprovalArgumentList: View {
     let arguments: [ToolCallApprovalArgument]
     var onCopy: ((KeyValueRow) -> Void)? = nil
+
+    private static let maximumHeight: CGFloat = 240
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         if arguments.isEmpty {
@@ -452,33 +457,51 @@ struct ApprovalArgumentList: View {
                 .font(TypeRamp.rowDetail)
                 .foregroundStyle(.secondary)
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    ForEach(arguments) { argument in
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(argument.name)
-                                .font(TypeRamp.rowDetail)
-                                .foregroundStyle(.secondary)
-                            HStack(alignment: .top, spacing: Space.s1) {
-                                Text(argument.displayValue)
-                                    .machineText(TypeRamp.machineCaption)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                CopyButton(value: argument.value, help: "Copy \(argument.name)") {
-                                    onCopy?(KeyValueRow(argument.name, argument.value))
+            VStack(alignment: .leading, spacing: Space.s2) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        ForEach(arguments) { argument in
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text(argument.displayName)
+                                    .font(TypeRamp.rowDetail)
+                                    .foregroundStyle(.secondary)
+                                HStack(alignment: .top, spacing: Space.s1) {
+                                    Text(argument.displayValue)
+                                        .machineText(TypeRamp.machineCaption)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    CopyButton(value: argument.value, help: "Copy \(argument.displayName)") {
+                                        onCopy?(KeyValueRow(argument.name, argument.value))
+                                    }
+                                    .controlSize(.small)
                                 }
-                                .controlSize(.small)
+                                .padding(Space.s2)
+                                .background(.quaternary.opacity(0.4), in: AppShape.mono)
                             }
-                            .padding(Space.s2)
-                            .background(.quaternary.opacity(0.4), in: AppShape.mono)
                         }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                // Hug short argument lists; scroll long ones inside a bounded box.
+                .frame(maxHeight: Self.maximumHeight)
+                .fixedSize(horizontal: false, vertical: true)
+                .scrollBounceBehavior(.basedOnSize)
+
+                if contentHeight > Self.maximumHeight {
+                    HStack(spacing: Space.s1) {
+                        Image(systemName: StatusRole.attention.symbolName)
+                            .foregroundStyle(StatusRole.attention.tint)
+                        Text(Self.moreBelow(count: arguments.count))
+                    }
+                    .font(TypeRamp.truthNote)
                 }
             }
-            // Hug short argument lists; scroll long ones inside a bounded box.
-            .frame(maxHeight: 240)
-            .fixedSize(horizontal: false, vertical: true)
-            .scrollBounceBehavior(.basedOnSize)
         }
+    }
+
+    static func moreBelow(count: Int) -> String {
+        count == 1
+            ? "More below. Scroll to read the whole argument."
+            : "More below. Scroll to read all \(count) arguments."
     }
 }
 

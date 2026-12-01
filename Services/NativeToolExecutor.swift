@@ -13,15 +13,20 @@ struct NativeToolExecutor: Sendable {
     /// checks that nothing changed and renames the copy into place, with the
     /// copy's path. Tests only, like `editWillSave`.
     private let saveWillRename: @Sendable (String) -> Void
+    /// What the Skills tools read and change (SPEC D90). Nil where no app
+    /// model supplies it; the Skills tools then report that they can't run.
+    let skills: SkillToolContext?
 
     init(
         pathPolicy: FileTransferPathPolicy = FileTransferPathPolicy(),
         artifactStore: ArtifactStore = ArtifactStore(),
         processRunner: any ProcessRunning = ProcessRunner(),
         spotlight: @escaping FileNameSearch.SpotlightLookup = FileNameSearch.systemSpotlight,
+        skills: SkillToolContext? = nil,
         editWillSave: @escaping @Sendable (String) -> Void = { _ in },
         saveWillRename: @escaping @Sendable (String) -> Void = { _ in }
     ) {
+        self.skills = skills
         self.pathPolicy = pathPolicy
         self.artifactStore = artifactStore
         self.processRunner = processRunner
@@ -94,6 +99,8 @@ struct NativeToolExecutor: Sendable {
             result = try fsDownloadFile(parameters: parameters, deadline: deadline)
         case .fsDownloadZip:
             result = try await fsDownloadZip(parameters: parameters, deadline: deadline)
+        case .skillsList, .skillsGet, .skillsCreate, .skillsEdit, .skillsRename:
+            result = await skillsOperation(nativeToolID, parameters: parameters, deadline: deadline)
         }
 
         switch result {
@@ -126,8 +133,10 @@ struct NativeToolExecutor: Sendable {
     // MARK: - Operations
 
     /// Unchecked: a success holds a JSON dictionary built for this one call
-    /// and never shared.
-    private enum NativeOperationResult: @unchecked Sendable {
+    /// and never shared. Internal, like `offloaded`, `FirstResult`, and
+    /// `NativeExecutionFailure`, because the Skills tools (SPEC D90) live in
+    /// `Services/SkillTools.swift`.
+    enum NativeOperationResult: @unchecked Sendable {
         case success([String: Any])
         case failure(NativeExecutionFailure)
         case timedOut
@@ -141,7 +150,7 @@ struct NativeToolExecutor: Sendable {
     /// The operation keeps running after "timed out" is reported, so one
     /// that changes a file asks `commit()` on the gate it is handed just
     /// before its one step that cannot be undone, and stops when told no.
-    private func offloaded(
+    func offloaded(
         until deadline: Date,
         _ operation: @escaping @Sendable (FirstResult) -> NativeOperationResult
     ) async -> NativeOperationResult {
@@ -160,7 +169,7 @@ struct NativeToolExecutor: Sendable {
     /// operation has committed, the deadline reports nothing and the call
     /// waits for the operation's own result, so a call that reported "timed
     /// out" never changed anything.
-    private final class FirstResult: @unchecked Sendable {
+    final class FirstResult: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<NativeOperationResult, Never>?
         private var committed = false
@@ -527,15 +536,12 @@ struct NativeToolExecutor: Sendable {
     }
 
     private func fsWriteFile(parameters: [String: ToolArgumentValue]) -> NativeOperationResult {
-        guard let rawPath = requiredString(named: "path", in: parameters) else {
-            return .failure(.missingParameter("path"))
-        }
         guard let rawData = requiredString(named: "data", in: parameters) else {
             return .failure(.missingParameter("data"))
         }
 
         let resolvedPath: String
-        switch resolve(rawPath) {
+        switch editPath(in: parameters) {
         case .success(let path): resolvedPath = path
         case .failure(let failure): return .failure(failure)
         }
@@ -811,7 +817,32 @@ struct NativeToolExecutor: Sendable {
         guard let rawPath = requiredString(named: "path", in: parameters) else {
             return .failure(.missingParameter("path"))
         }
-        return resolve(rawPath)
+        return resolve(rawPath).flatMap { isSkillFile($0) ? .failure(.skillFile) : .success($0) }
+    }
+
+    /// True for a file apps read as part of a skill of the owner's: SKILL.md
+    /// or anything in `references`, in a folder directly inside My Skills or
+    /// in the real folder of a skill apps get now (a linked one sits
+    /// elsewhere). Those are instructions for every connected app, so only
+    /// the Skills tools change them, asking the owner on every call (SPEC
+    /// D90). `path` is a real path; names are compared without case, as the
+    /// disk compares them.
+    private func isSkillFile(_ path: String) -> Bool {
+        guard let skills else { return false }
+        let path = path.lowercased()
+        func isServedFile(_ rest: Substring) -> Bool {
+            rest == Skill.skillFileName.lowercased() || rest.hasPrefix(MySkillsFolder.referencesFolder + "/")
+        }
+        let servedFolders = skills.servedCatalog().entries.map(\.skillID)
+            .filter { $0.hasPrefix(Skill.mySkillsIDPrefix) }
+            .map { $0.dropFirst(Skill.mySkillsIDPrefix.count).lowercased() + "/" }
+        if servedFolders.contains(where: { path.hasPrefix($0) && isServedFile(path.dropFirst($0.count)) }) {
+            return true
+        }
+        guard let root = skills.mySkills()?.realRoot?.lowercased(), path.hasPrefix(root + "/") else { return false }
+        let inside = path.dropFirst(root.count + 1)
+        guard let slash = inside.firstIndex(of: "/") else { return false }
+        return isServedFile(inside[inside.index(after: slash)...])
     }
 
     /// Works out an edit without changing anything, against the file at
@@ -1464,8 +1495,11 @@ struct NativeToolExecutor: Sendable {
     /// before the owner is asked, so a call that would fail (a missing file,
     /// a file that is not UTF-8 text or that this app cannot save, a find
     /// text that does not appear exactly once) is refused without a prompt.
-    /// Other tools pass.
+    /// A Write File call is checked for its path alone. Other tools pass.
     func validateEdit(of tool: ToolDefinition, parameters: [String: ToolArgumentValue]) throws {
+        if tool.nativeToolID == .fsWriteFile, case .failure(let failure) = editPath(in: parameters) {
+            throw ToolValidationError.constraintViolation(failure.message)
+        }
         guard let nativeToolID = tool.nativeToolID,
               nativeToolID == .fsAppendFile || nativeToolID == .fsReplaceInFile else { return }
         let planned = editPath(in: parameters).flatMap { planEdit(nativeToolID, at: $0, parameters: parameters) }
@@ -1573,9 +1607,72 @@ struct NativeToolExecutor: Sendable {
         return (member, absolutePath)
     }
 
+    // MARK: - My Skills files (SPEC D90)
+
+    /// Saves new contents for the existing UTF-8 text file at `path`, the way
+    /// Replace in File saves: in the folder's edit lock, through the folder
+    /// and file held open, renamed into place in one step only if nothing
+    /// changed the file since it was read. `change` gets the bytes as read
+    /// and returns the new bytes, or why there are none. `path` must be the
+    /// real path the policy approves, so a link anywhere in it is refused.
+    /// My Skills saves through an executor whose policy reaches only the
+    /// My Skills folder. Returns nil once saved.
+    func rewriteTextFile(
+        at path: String,
+        commit: () -> Bool = { true },
+        change: (Data) -> Result<Data, NativeExecutionFailure>
+    ) -> NativeExecutionFailure? {
+        guard case .success(let resolved) = resolve(path), resolved == path else {
+            return .linkedSkillPath
+        }
+        var folder = stat()
+        guard stat((path as NSString).deletingLastPathComponent, &folder) == 0 else {
+            return .fileNotFound
+        }
+        let lockedFolder = FileIdentity(folder)
+        return Self.editLocks.withLock(on: lockedFolder) {
+            let target: SaveTarget
+            let original: Data
+            switch openEdit(at: path) {
+            case .success(let opened): (target, original) = opened
+            case .failure(let failure): return failure
+            }
+            guard target.folderIdentity == lockedFolder else { return .fileChanged }
+            let contents: Data
+            switch change(original) {
+            case .success(let changed): contents = changed
+            case .failure(let failure): return failure
+            }
+            return save(target, commit: commit) { temporary in
+                try FileHandle(fileDescriptor: temporary, closeOnDealloc: false).write(contentsOf: contents)
+            }
+        }
+    }
+
+    /// Creates the text file at `path` with `contents`, in a folder that
+    /// exists, through the same held save. Refuses a file already there.
+    func createTextFile(
+        at path: String,
+        contents: Data,
+        commit: () -> Bool = { true }
+    ) -> NativeExecutionFailure? {
+        guard case .success(let resolved) = resolve(path), resolved == path else {
+            return .linkedSkillPath
+        }
+        let target: SaveTarget
+        switch openTarget(at: path) {
+        case .success(let opened): target = opened
+        case .failure(let failure): return failure.code == "not_found" ? .folderNotFound : failure
+        }
+        guard target.original == nil else { return .alreadyExists }
+        return save(target, commit: commit) { temporary in
+            try FileHandle(fileDescriptor: temporary, closeOnDealloc: false).write(contentsOf: contents)
+        }
+    }
+
     // MARK: - Helpers
 
-    private struct NativeExecutionFailure: Error, Sendable {
+    struct NativeExecutionFailure: Error, Sendable {
         let code: String
         let message: String
         let stderr: String
@@ -1625,6 +1722,19 @@ struct NativeToolExecutor: Sendable {
             code: "not_found",
             message: "File does not exist. To create it, use filesystem_write_file.",
             stderr: "File does not exist."
+        )
+        /// A file tool pointed at a skill's SKILL.md or reference files.
+        static let skillFile = Self(
+            code: "path_denied",
+            message: "This file is part of a skill in My Skills, which every connected app reads as instructions. "
+                + "Change it with skills_edit, or make a skill with skills_create: those ask the owner every time.",
+            stderr: "The file tools do not change a skill's SKILL.md or reference files."
+        )
+        /// A My Skills path that is not its own real path: a link in it.
+        static let linkedSkillPath = Self(
+            code: "path_denied",
+            message: "The skill's folder or file is a link, or leaves the My Skills folder. Nothing changed.",
+            stderr: "Link in a My Skills path."
         )
         static let folderNotFound = Self(
             code: "not_found",

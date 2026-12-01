@@ -75,6 +75,23 @@ struct MCPStdioBridgeClientTests {
         #expect(callMeta["io.modelcontextprotocol/clientCapabilities"] as? [String: Any] != nil)
     }
 
+    /// A server starts in an empty folder nothing can be written to, as a
+    /// process tool does, never where the app started ("/" for an app opened
+    /// from the Finder). There, "Users/name/.ssh/id_rsa" would name a real
+    /// file, and the path check on tools that run without asking only reads
+    /// values shaped like a whole path.
+    @Test func aServerStartsInAnEmptyFolder() async throws {
+        let fixture = try StdioProtocolFixture()
+        defer { fixture.remove() }
+
+        _ = try await fixture.call(mode: "modern")
+
+        let startedIn = try fixture.serverWorkingDirectory()
+        #expect(startedIn.hasSuffix("/MacRemoteEmptyWorkingDirectory"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: startedIn).isEmpty)
+        #expect(!FileManager.default.isWritableFile(atPath: startedIn))
+    }
+
     /// A legacy server may send requests of its own while a call runs.
     /// MacRemote relays only `elicitation/create`; every other request gets
     /// Method not found, under the server's own id, even when that id is the
@@ -690,6 +707,11 @@ private final class StdioProtocolFixture: @unchecked Sendable {
 
     var serverPath: String { serverURL.path }
 
+    /// The folder the server found itself in when it started.
+    func serverWorkingDirectory() throws -> String {
+        try String(contentsOfFile: processIDsURL.path + ".cwd", encoding: .utf8)
+    }
+
     func transcript() throws -> [StdioTranscriptEntry] {
         let text = try String(contentsOf: transcriptURL, encoding: .utf8)
         return text.split(whereSeparator: \.isNewline).compactMap { line in
@@ -814,6 +836,8 @@ private final class StdioProtocolFixture: @unchecked Sendable {
         process_ids["child"] = child.pid
     with open(process_ids_path, "w", encoding="utf-8") as processes:
         json.dump(process_ids, processes)
+    with open(process_ids_path + ".cwd", "w", encoding="utf-8") as started_in:
+        started_in.write(os.getcwd())
 
     def reply(message):
         print(json.dumps(message, sort_keys=True), flush=True)

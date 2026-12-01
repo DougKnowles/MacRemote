@@ -1303,7 +1303,7 @@ struct LocalMCPScanner: Sendable {
         let rawHeaders = (config["headers"] ?? config["http_headers"]) as? [String: Any] ?? [:]
         for (name, value) in rawHeaders {
             guard let stringValue = value as? String else { continue }
-            if Self.looksSecretLike(name) || Self.looksSecretLike(stringValue) {
+            if Self.looksLikeCredentialHeader(name: name, value: stringValue) {
                 return (headers, "Literal secret-looking headers are not imported; use an environment-backed header.")
             }
             headers.append(MCPBridgeHeader(name: name, value: stringValue))
@@ -1898,6 +1898,22 @@ struct LocalMCPScanner: Sendable {
 
     private static func looksSecretLike(_ value: String) -> Bool {
         value.range(of: #"(?i)(token|secret|password|bearer|api[_-]?key)"#, options: .regularExpression) != nil
+    }
+
+    /// A literal header goes into `tools.json` only when nothing about it
+    /// looks like a credential: a name such as Authorization, Cookie, or
+    /// X-API-Key, an authorization scheme, or a long token anywhere in the
+    /// value (a GitHub token, a session ID). The test errs toward refusing,
+    /// because the owner can always move the value into an environment
+    /// variable.
+    static func looksLikeCredentialHeader(name: String, value: String) -> Bool {
+        let credentialName = #"(?i)(auth|token|secret|passw|key|cookie|session|credential|signature)"#
+        let scheme = #"(?i)^\s*(basic|bearer|digest|token|negotiate)\b"#
+        let longToken = #"[A-Za-z0-9_+=.~-]{24,}"#
+        return name.range(of: credentialName, options: .regularExpression) != nil
+            || looksSecretLike(value)
+            || value.range(of: scheme, options: .regularExpression) != nil
+            || value.range(of: longToken, options: .regularExpression) != nil
     }
 
     private static func stableSlug(_ value: String) -> String {

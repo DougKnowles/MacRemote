@@ -433,7 +433,8 @@ struct MCPUpstreamOAuthClient: Sendable {
             throw MCPUpstreamOAuthError.invalidMetadata("the server does not support PKCE S256.")
         }
 
-        let listener = try MCPUpstreamOAuthRedirectListener(serverName: serverName)
+        let state = Self.randomToken(byteCount: 16)
+        let listener = try MCPUpstreamOAuthRedirectListener(serverName: serverName, expectedState: state)
         defer { listener.cancel() }
         let redirectURI = "http://127.0.0.1:\(listener.port)/callback"
 
@@ -444,7 +445,6 @@ struct MCPUpstreamOAuthClient: Sendable {
 
         let verifier = Self.randomToken(byteCount: 32)
         let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
-        let state = Self.randomToken(byteCount: 16)
 
         var authorize = URLComponents(string: metadata.authorizationEndpoint)
         var items = authorize?.queryItems ?? []
@@ -796,7 +796,10 @@ struct MCPUpstreamOAuthClient: Sendable {
 // MARK: - Loopback reply listener
 
 /// A one-shot HTTP listener on 127.0.0.1 with a system-chosen port (RFC 8252
-/// §7.3). It answers exactly one request, hands the query back, and closes.
+/// §7.3). It takes the first `GET /callback` that carries this attempt's
+/// `state`, hands the query back, and closes. Any other request, including a
+/// callback with another `state` from some other process on this Mac, gets a
+/// waiting page and leaves the sign-in running.
 final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
     struct Reply: Equatable, Sendable {
         var code: String?
@@ -812,9 +815,11 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
     private var reply: Reply?
     private var waiters: [CheckedContinuation<Reply, Error>] = []
     private let serverName: String
+    private let expectedState: String
 
-    init(serverName: String) throws {
+    init(serverName: String, expectedState: String) throws {
         self.serverName = serverName
+        self.expectedState = expectedState
         // Network.framework rejects a required local endpoint on port 0, so
         // ask the kernel for a free port first and retry if another process
         // grabs it in between.
@@ -984,7 +989,8 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
                 return
             }
             let request = String(decoding: data ?? Data(), as: UTF8.self)
-            let reply = Self.parseReply(fromRequest: request)
+            let parsed = Self.parseReply(fromRequest: request)
+            let reply = parsed?.state == self.expectedState ? parsed : nil
             let body = Self.responsePage(serverName: self.serverName, reply: reply)
             let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n\(body)"
             connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in

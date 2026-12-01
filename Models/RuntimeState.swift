@@ -192,11 +192,18 @@ struct ApprovalRequest: Identifiable, Hashable, Sendable {
     }
 
     /// Where the app's sign-in is sent after approval: the host for a web
-    /// address, or the scheme for an app's own link type.
+    /// address, or the scheme for an app's own link type. Only a web address
+    /// has a host that means anything: `anyapp://claude.ai/…` goes to
+    /// whatever app owns `anyapp:`, whatever it puts where a host goes. A
+    /// host with letters outside ASCII is shown encoded (`xn--…`), so a
+    /// look-alike letter cannot pass for the real name.
     var redirectDestination: String {
-        guard let components = URLComponents(string: redirectURI) else { return redirectURI }
-        if let host = components.host, !host.isEmpty { return host }
-        return components.scheme.map { $0 + ":" } ?? redirectURI
+        guard let components = URLComponents(string: redirectURI),
+              let scheme = components.scheme?.lowercased() else { return redirectURI }
+        if scheme == "https" || scheme == "http", let host = components.encodedHost, !host.isEmpty {
+            return host
+        }
+        return scheme + ":"
     }
 }
 
@@ -315,23 +322,44 @@ struct ToolCallApprovalArgument: Hashable, Sendable, Identifiable {
         }
     }
 
-    /// The value with control and invisible formatting characters written as
-    /// `\u{...}` escapes, so a carriage return, a zero-width character, or a
-    /// right-to-left override cannot disguise what will run. Line breaks and
-    /// tabs stay as they are.
+    /// The value with control, invisible, and blank characters written as
+    /// `\u{...}` escapes, so a carriage return, a zero-width character, a
+    /// right-to-left override, or a run of blanks cannot disguise or hide
+    /// what will run. Line breaks and tabs stay as they are.
     var displayValue: String {
+        Self.writingOutHidden(value, keepingLayout: true)
+    }
+
+    /// The name on one line with nothing hidden. A bridged tool's argument
+    /// names come from the app, and a name such as "No arguments" followed by
+    /// line breaks must not pass for the card's own text.
+    var displayName: String {
+        Self.writingOutHidden(name, keepingLayout: false)
+    }
+
+    /// Hidden means a character that draws as nothing or changes how its
+    /// neighbors draw: controls, formatting, private and unassigned code
+    /// points, every space but the plain one, the characters Unicode marks
+    /// ignorable (fillers, joiners, variation selectors), and the blank
+    /// braille cell. An emoji keeps the one variation selector after it.
+    private static func writingOutHidden(_ text: String, keepingLayout: Bool) -> String {
         var result = ""
-        result.reserveCapacity(value.unicodeScalars.count)
-        for scalar in value.unicodeScalars {
-            let isLayout = scalar == "\n" || scalar == "\t"
-            let isHidden: Bool
+        result.reserveCapacity(text.unicodeScalars.count)
+        var previous: Unicode.Scalar?
+        for scalar in text.unicodeScalars {
+            defer { previous = scalar }
+            let isLayout = keepingLayout && (scalar == "\n" || scalar == "\t")
+            let isEmojiVariation = scalar.value == 0xFE0F && previous?.properties.isEmoji == true
+            var isHidden: Bool
             switch scalar.properties.generalCategory {
             case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned:
                 isHidden = true
+            case .spaceSeparator:
+                isHidden = scalar != " "
             default:
-                isHidden = false
+                isHidden = scalar.properties.isDefaultIgnorableCodePoint || scalar.value == 0x2800
             }
-            if isHidden && !isLayout {
+            if isHidden && !isLayout && !isEmojiVariation {
                 result += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
             } else {
                 result.unicodeScalars.append(scalar)
@@ -636,18 +664,25 @@ struct AppToolPolicySummary: Equatable, Sendable {
     /// (D79), plus each one that asks first and holds a grant.
     let allowedSharedCount: Int
     /// Shared tools that ask first and that the catalog marks every-call — the
-    /// risky set, counted whether or not the owner has since granted them.
+    /// risky set an Allow All sweeps up, counted whether or not the owner has
+    /// since granted them. A tool that refuses Always Allow is not in it.
     let riskySharedCount: Int
-    /// Shared tools that really do stop for approval on every run: marked
-    /// every-call and holding no grant.
+    /// Shared tools that refuse Always Allow (SPEC D90): they ask on every
+    /// call, for every app, and no bulk verb changes that.
+    let refusingSharedCount: Int
+    /// Shared tools that really do stop for approval on every run: the risky
+    /// ones holding no grant, plus every one that refuses a grant.
     let asksEveryTimeCount: Int
 
     init(sharedTools: [ToolDefinition], allowedToolIDs: Set<String>) {
         sharedCount = sharedTools.count
-        allowedSharedCount = sharedTools.count { !$0.asksBeforeRunning || allowedToolIDs.contains($0.id) }
-        let risky = sharedTools.filter { $0.asksBeforeRunning && $0.approvalPolicy == .everyCall }
+        allowedSharedCount = sharedTools.count {
+            !$0.asksBeforeRunning || (!$0.refusesAlwaysAllow && allowedToolIDs.contains($0.id))
+        }
+        refusingSharedCount = sharedTools.count(where: \.refusesAlwaysAllow)
+        let risky = sharedTools.filter { $0.asksBeforeRunning && $0.approvalPolicy == .everyCall && !$0.refusesAlwaysAllow }
         riskySharedCount = risky.count
-        asksEveryTimeCount = risky.count { !allowedToolIDs.contains($0.id) }
+        asksEveryTimeCount = risky.count { !allowedToolIDs.contains($0.id) } + refusingSharedCount
     }
 
     /// The badge's tooltip. It says nothing runs without asking only when no
@@ -658,15 +693,34 @@ struct AppToolPolicySummary: Equatable, Sendable {
                 ? "Nothing runs without asking yet. Turn Always Allow on for a tool to change that."
                 : "\(clientName) runs \(allowedSharedCount) of \(counted(sharedCount, "shared tool")) without asking."
         }
-        let asking = asksEveryTimeCount
-        return "\(counted(asking, "shared tool")) \(asking == 1 ? "asks" : "ask") every time by default. Turning Always Allow on for \(asking == 1 ? "it" : "one of them") stops the asking."
+        let asking = asksEveryTimeCount - refusingSharedCount
+        let locked = refusingSharedCount == 0
+            ? ""
+            : "\(counted(refusingSharedCount, "shared tool")) that \(refusingSharedCount == 1 ? "changes" : "change") your skills \(refusingSharedCount == 1 ? "asks" : "ask") every time, for every app."
+        guard asking > 0 else { return locked }
+        let grantable = "\(counted(asking, "shared tool")) \(asking == 1 ? "asks" : "ask") every time by default. Turning Always Allow on for \(asking == 1 ? "it" : "one of them") stops the asking."
+        return locked.isEmpty ? grantable : grantable + " " + locked
     }
 
-    /// Every shared tool already runs without asking, so the bulk verb has
-    /// nothing left to do and state takes its place. Reachable for any mix of policies —
-    /// an every-call tool holding an explicit grant counts like any other.
+    /// Every shared tool that can run without asking already does, so the
+    /// bulk verb has nothing left to do and state takes its place. Reachable
+    /// for any mix of policies — an every-call tool holding an explicit grant
+    /// counts like any other; one that refuses Always Allow is left out, so
+    /// this is also true when every shared tool refuses and none is allowed.
     var allSharedToolsAllowed: Bool {
-        sharedCount > 0 && allowedSharedCount == sharedCount
+        sharedCount > 0 && allowedSharedCount + refusingSharedCount == sharedCount
+    }
+
+    /// The state that stands in for Allow All once it has nothing left to
+    /// do. It says a tool is allowed only when one is.
+    var allowedStateText: String {
+        guard allowedSharedCount > 0 else {
+            return sharedCount == 1 ? "The 1 shared tool always asks" : "All \(sharedCount) shared tools always ask"
+        }
+        guard refusingSharedCount == 0 else {
+            return "Allowed, except \(refusingSharedCount) that always \(refusingSharedCount == 1 ? "asks" : "ask")"
+        }
+        return sharedCount == 1 ? "The 1 shared tool is already allowed" : "All \(sharedCount) shared tools already allowed"
     }
 
     /// Chips may use "9/12" (GUIDELINES §4.1.11). The tail only appears while

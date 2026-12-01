@@ -170,11 +170,11 @@ final class CloudflaredResolutionCore: @unchecked Sendable {
     /// installed. A live tunnel's pinned path is enforced by `TunnelService`
     /// and always wins over both.
     ///
-    /// This hashes and reads a code signature when the cache is cold, so it is
-    /// the *launch* answer and must not run on the main actor. Status refreshes
+    /// This hashes and reads a code signature every time, so it is the
+    /// *launch* answer and must not run on the main actor. Status refreshes
     /// use `cachedExecutablePath()`.
     func resolvedExecutablePath() -> String? {
-        verifiedManagedPath() ?? externalResolver()
+        verifiedManagedPath(trustingCache: false) ?? externalResolver()
     }
 
     /// Status answer: never hashes, never reads a signature. A managed copy is
@@ -195,12 +195,14 @@ final class CloudflaredResolutionCore: @unchecked Sendable {
         return managed ?? externalResolver()
     }
 
-    /// Re-proves one exact executable immediately before it is launched.
-    /// Anything outside MacRemote's own folder is not ours to prove, so it
-    /// passes through untouched.
+    /// Re-proves one exact executable immediately before it is launched:
+    /// digest and signature every time, never the cached answer, because
+    /// another process can rewrite the file and put back its size and
+    /// modification time. Anything outside MacRemote's own folder is not ours
+    /// to prove, so it passes through untouched.
     func verifyLaunchPath(_ path: String) -> Bool {
         guard path == store.binaryURL.path else { return true }
-        return verifiedManagedPath() == path
+        return verifiedManagedPath(trustingCache: false) == path
     }
 
     func resolve() -> CloudflaredResolution {
@@ -230,7 +232,9 @@ final class CloudflaredResolutionCore: @unchecked Sendable {
 
     /// The full proof. A cache hit only ever comes from a previous run of this
     /// method, so a cached path has always passed the pinned-digest check too.
-    private func verifiedManagedPath() -> String? {
+    /// The cache, keyed on inode, size, and modification time, is good enough
+    /// for status; a launch passes `trustingCache: false`.
+    private func verifiedManagedPath(trustingCache: Bool = true) -> String? {
         verificationLock.withLock {
             guard store.installedRecord() != nil else {
                 cacheLock.withLock {
@@ -243,7 +247,7 @@ final class CloudflaredResolutionCore: @unchecked Sendable {
             let proven: CloudflaredIntegrityKey? = cacheLock.withLock {
                 verifiedRecord == nil ? nil : verifiedKey
             }
-            if let key, let proven, key == proven {
+            if trustingCache, let key, let proven, key == proven {
                 return store.binaryURL.path
             }
             do {

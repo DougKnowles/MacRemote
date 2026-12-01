@@ -278,9 +278,14 @@ private struct AppCard: View {
             // Every shared tool already runs without asking. The verb would be
             // a no-op, so state stands in its place — clicking "Allow All"
             // again because the grant was easy to forget is what this avoids.
-            if summary.allSharedToolsAllowed {
-                StateChip(summary.sharedCount == 1 ? "The 1 shared tool is already allowed" : "All \(summary.sharedCount) shared tools already allowed", systemImage: "checkmark.seal.fill", role: .ready)
-                    .help("\(client.name) runs every currently shared tool without asking. Sharing a new tool brings the Allow All verb back.")
+            if summary.allSharedToolsAllowed, summary.allowedSharedCount == 0 {
+                StateChip(summary.allowedStateText, systemImage: "hand.raised", role: .off)
+                    .help("Every tool shared with \(client.name) changes your skills, so each asks every time, for every app.")
+            } else if summary.allSharedToolsAllowed {
+                StateChip(summary.allowedStateText, systemImage: "checkmark.seal.fill", role: .ready)
+                    .help(summary.refusingSharedCount == 0
+                        ? "\(client.name) runs every currently shared tool without asking. Sharing a new tool brings the Allow All verb back."
+                        : "\(client.name) runs every shared tool it can without asking. A tool that changes your skills asks every time, for every app.")
             } else {
                 Button("Allow All Current Tools", systemImage: "checkmark.shield") {
                     isConfirmingAllowAll = true
@@ -326,23 +331,32 @@ private struct AppCard: View {
     /// The dialog quotes the two numbers that decide whether this is a routine
     /// grant or a loaded one, and never rounds the loaded ones away.
     private func allowAllConsequence(_ summary: AppToolPolicySummary) -> String {
-        let gated = appModel.toolExposureSummary.gatedToolCount
-        var text = "\(client.name) will run \(Self.everySharedTool(summary.sharedCount)) without asking — including \(gated) that normally \(gated == 1 ? "asks" : "ask") first"
+        // The tools that refuse Always Allow (SPEC D90) are not part of the grant.
+        let refusing = summary.refusingSharedCount
+        let gated = appModel.toolExposureSummary.gatedToolCount - refusing
+        var text = "\(client.name) will run \(Self.everySharedTool(summary)) without asking — including \(gated) that normally \(gated == 1 ? "asks" : "ask") first"
         if summary.riskySharedCount > 0 {
             text += " and \(summary.riskySharedCount) that \(summary.riskySharedCount == 1 ? "asks" : "ask") every time by default, like the Flexible Commands"
         }
-        return text + ". You can undo this in Apps."
+        text += ". You can undo this in Apps."
+        if refusing > 0 {
+            text += " \(counted(refusing, "tool")) that \(refusing == 1 ? "changes" : "change") your skills still \(refusing == 1 ? "asks" : "ask") every time."
+        }
+        return text
     }
 
-    /// "all 12 shared tools", or "the 1 shared tool" when there is only one.
-    private static func everySharedTool(_ count: Int) -> String {
-        count == 1 ? "the 1 shared tool" : "all \(count) shared tools"
+    /// "all 12 shared tools", or "the 1 shared tool" when there is only one,
+    /// leaving out the tools no app may run without asking.
+    private static func everySharedTool(_ summary: AppToolPolicySummary) -> String {
+        let count = summary.sharedCount - summary.refusingSharedCount
+        let tools = count == 1 ? "the 1 shared tool" : "all \(count) shared tools"
+        return summary.refusingSharedCount == 0 ? tools : tools + " that can be allowed"
     }
 
     private func allowAllCurrentTools() {
         appModel.allowAllCurrentTools(for: client.id)
-        let sharedCount = appModel.toolPolicySummary(for: client.id).sharedCount
-        actionSummary = "\(client.name) now runs \(Self.everySharedTool(sharedCount)) without asking."
+        let summary = appModel.toolPolicySummary(for: client.id)
+        actionSummary = "\(client.name) now runs \(Self.everySharedTool(summary)) without asking."
     }
 
     private func revokeAllAllowances() {
@@ -543,7 +557,7 @@ private struct CategoryPolicySection: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("\(client.name) will run \(categoryTools.count == 1 ? "the 1 \(category.title) tool" : "all \(categoryTools.count) \(category.title) tools") without asking — including \(riskyCount) that \(riskyCount == 1 ? "asks" : "ask") every time by default. You can undo this in Apps.")
+                Text("\(client.name) will run \(grantableTools.count == 1 ? "the 1 \(category.title) tool" : "all \(grantableTools.count) \(category.title) tools") \(refusingCount == 0 ? "" : "that can be allowed ")without asking — including \(riskyCount) that \(riskyCount == 1 ? "asks" : "ask") every time by default. You can undo this in Apps.")
             }
 
             if isExpanded {
@@ -569,17 +583,27 @@ private struct CategoryPolicySection: View {
         categoryTools.contains { allowedToolIDs.contains($0.id) }
     }
 
+    /// The category's tools a grant can apply to: all but the ones that
+    /// refuse Always Allow (SPEC D90).
+    private var grantableTools: [ToolDefinition] {
+        categoryTools.filter { !$0.refusesAlwaysAllow }
+    }
+
+    private var refusingCount: Int {
+        categoryTools.count - grantableTools.count
+    }
+
     /// Tools in this category that ask every time by default. A bulk verb that
     /// would sweep one of them up says so before it runs.
     private var riskyCount: Int {
-        categoryTools.count { $0.asksBeforeRunning && $0.approvalPolicy == .everyCall }
+        grantableTools.count { $0.asksBeforeRunning && $0.approvalPolicy == .everyCall }
     }
 
     private func setCategoryAllowed(_ isAllowed: Bool) {
         let risky = riskyCount
         appModel.setToolsAlwaysAllowed(
             isAllowed,
-            toolIDs: categoryTools.filter { allowedToolIDs.contains($0.id) != isAllowed }.map(\.id),
+            toolIDs: grantableTools.filter { allowedToolIDs.contains($0.id) != isAllowed }.map(\.id),
             clientID: client.id,
             clientTrustID: client.trustID
         )
@@ -587,10 +611,11 @@ private struct CategoryPolicySection: View {
             onSummary("Removed every Always Allow rule in \(category.title) for \(client.name).")
             return
         }
+        let except = refusingCount == 0 ? "" : " The \(counted(refusingCount, "tool")) that \(refusingCount == 1 ? "changes" : "change") your skills still \(refusingCount == 1 ? "asks" : "ask") every time."
         onSummary(
-            risky == 0
+            (risky == 0
                 ? "\(client.name) now runs every \(category.title) tool without asking."
-                : "\(client.name) now runs every \(category.title) tool without asking, including \(risky) that ask every time by default."
+                : "\(client.name) now runs every \(category.title) tool without asking, including \(risky) that ask every time by default.") + except
         )
     }
 }
@@ -632,7 +657,13 @@ private struct ToolPolicyRow: View {
 
             Spacer()
 
-            if tool.asksBeforeRunning {
+            if tool.refusesAlwaysAllow {
+                // D90: a tool that changes My Skills asks every time, for every app.
+                Text("Asks every time")
+                    .font(TypeRamp.rowDetail)
+                    .foregroundStyle(.secondary)
+                    .help("A skill's text reaches every app's assistant, so MacRemote asks you before each change.")
+            } else if tool.asksBeforeRunning {
                 Toggle(
                     "Always Allow",
                     isOn: Binding(

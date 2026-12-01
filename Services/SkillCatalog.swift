@@ -171,8 +171,11 @@ struct ServedSkillCatalog: Sendable {
 /// asks `servedCatalog(sharing:)` on every Skills request from its own
 /// threads. Bridged skills are saved in one JSON file next to the tool store,
 /// so a relaunch serves them without starting any server. Skills found on
-/// this Mac are kept in memory only: MacRemote looks for them again at
-/// launch. Either kind is known only while its family still has tools.
+/// this Mac and the owner's My Skills (SPEC D90) are kept in memory only:
+/// MacRemote reads them again at launch, and My Skills whenever its folder
+/// changes. A bridged or found skill is known only while its family still has
+/// tools; the owner's belong to no tool. A found skill whose folder is also
+/// in My Skills is the owner's, and is listed once, as theirs.
 final class SkillRegistry: @unchecked Sendable {
     /// One bridged server's skills, as saved.
     struct BridgedSkillSet: Codable, Hashable, Sendable {
@@ -185,6 +188,7 @@ final class SkillRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var bridgedSets: [BridgedSkillSet]
     private var foundSkills: [FoundSkill] = []
+    private var ownerSkills: [Skill] = []
     private var skills: [Skill] = []
     private var cached: (keys: [String], catalog: ServedSkillCatalog)?
 
@@ -216,6 +220,15 @@ final class SkillRegistry: @unchecked Sendable {
         }
     }
 
+    /// Replaces the owner's My Skills with what a read of the folder just
+    /// found. Call `rebuild` after it, as for found skills. Their files are
+    /// served as read, with no note.
+    func replaceOwnerSkills(_ skills: [Skill]) {
+        lock.withLock {
+            ownerSkills = skills
+        }
+    }
+
     /// The known skills for these tools, built in first. A bridged or found
     /// skill is known while its family has tools; its note is built from the
     /// family's tools in `sharedToolIDs`, the set `tools/list` serves, so it
@@ -235,7 +248,11 @@ final class SkillRegistry: @unchecked Sendable {
             if pruning {
                 foundSkills = presentFound
             }
-            let found = presentFound.map { Skill(found: $0, tools: sharedByFamily[$0.familyID] ?? []) }
+            // One folder is one skill: the owner's when My Skills holds it.
+            let ownerFolders = Set(ownerSkills.compactMap(\.mySkillsFolder))
+            let found = presentFound
+                .filter { !ownerFolders.contains($0.folder) }
+                .map { Skill(found: $0, tools: sharedByFamily[$0.familyID] ?? []) }
             let bridged = present.flatMap { set in
                 let toolNames = (sharedByFamily[set.familyID] ?? []).compactMap { tool in
                     tool.mcpBridgeToolName.map { (upstream: $0, id: tool.id) }
@@ -244,7 +261,7 @@ final class SkillRegistry: @unchecked Sendable {
                     Skill(bridged: upstream, familyID: set.familyID, serverName: set.serverName, toolNames: toolNames)
                 }
             }
-            skills = ((Skill.builtIn.map { [$0] } ?? []) + bridged + found).sorted(by: Skill.servingOrder)
+            skills = ((Skill.builtIn.map { [$0] } ?? []) + ownerSkills + bridged + found).sorted(by: Skill.servingOrder)
             cached = nil
             return skills
         }

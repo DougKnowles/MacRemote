@@ -1,8 +1,8 @@
 # MacRemote Guide
 
 Everything MacRemote does, in one place: going public, signing apps in, the
-tools you share, approvals, File Transfer, and what MacRemote does in your
-Cloudflare account. New here? [Install MacRemote](../INSTALL.md) walks you
+tools and skills you share, approvals, File Transfer, and what MacRemote does
+in your Cloudflare account. New here? [Install MacRemote](../INSTALL.md) walks you
 through the download and the first run, and the [README](../README.md) explains
 what MacRemote is.
 
@@ -16,8 +16,10 @@ what MacRemote is.
 - [Tool Model](#tool-model): [sharing](#sharing), [approvals](#approvals),
   [result cards](#result-cards), [reliability](#reliability),
   [long calls](#long-calls-in-the-background),
-  [File Transfer](#built-in-file-transfer-tools),
-  the [Local MCP Bridge](#local-mcp-bridge), and [skills](#skills)
+  [File Transfer](#built-in-file-transfer-tools), and
+  the [Local MCP Bridge](#local-mcp-bridge)
+- [Skills](#skills): [My Skills](#my-skills),
+  [editing a skill](#editing-a-skill), and the [Skills tools](#skills-tools)
 - [Presets](#presets) and [Permissions](#permissions)
 - [Connected Apps](#connected-apps)
 
@@ -331,7 +333,7 @@ Only tools with **Share** turned on are visible to connected apps. A tool you
 make yourself starts **Shared**, even a Flexible Command, and so does a Fixed
 Command preset from the Library. A Flexible Command added from the Library
 starts **Not Shared**. So do tools found by a scan and the built-in File
-Transfer tools. [Share more tools](../INSTALL.md#6-share-more-tools) has the
+Transfer and Skills tools. [Share more tools](../INSTALL.md#6-share-more-tools) has the
 full list.
 
 Sharing follows the tool you last saw in MacRemote. If a tool appears or
@@ -361,8 +363,9 @@ When a tool asks first, MacRemote shows the request in the floating Approval
 window and in **Requests**.
 
 - Every argument is shown in full, including standard input, in a list that
-  scrolls. Invisible characters are written out so they cannot hide what will
-  run.
+  scrolls. Invisible and blank characters are written out, in argument names
+  as well as values, so they cannot hide what will run. When a call has more
+  arguments than fit, the list says **More below**.
 - A call is checked before you are asked. Invalid arguments, blocked commands,
   and paths that File Transfer refuses fail without a prompt.
 - A call waits 90 seconds for your answer, then expires.
@@ -439,8 +442,8 @@ They reach only the folders you allow:
   This list cannot name every file that holds a password or a key. Shell
   startup files and app settings, for example, are readable once their folder
   is allowed.
-- A path must be absolute or start with `~/`. A path that contains `..` is
-  refused.
+- A path must be absolute or start with `~/`. A path that contains `..` or a
+  variable such as `$HOME` is refused.
 - Listings and searches leave protected entries out. Archiving a folder that
   contains a protected location is refused.
 - A refused call tells the calling app which folders are reachable.
@@ -458,9 +461,23 @@ asks before every run until you choose **Always Allow** for that app. A tool
 that asks first is not limited to the File Transfer folders.
 
 The same folders bound every other tool that runs without asking. A read-only
-Fixed Command, such as a search or PDF reader you added, can only be pointed at
-files inside them. A tool that asks first is not limited: you see the path
-before you approve.
+Fixed Command, such as a search or PDF reader you added, and a tool an MCP
+server marks read-only can only be pointed at files inside them. A tool that
+asks first is not limited: you see the path before you approve. A tool that
+runs without asking also:
+
+- can't be pointed at a folder that holds a protected location, such as your
+  home folder or `~/.config`, because a search there would reach inside
+  `~/.ssh` or `~/.config/gh`. Name a folder inside it instead;
+- checks a path written another way like any other path: `~name/…`, a
+  `file:` address, or a path with a variable in it, which is refused;
+- refuses a web address or a path behind a protocol name (`http://…`,
+  `concat:/…`) when it runs a program such as **Media Info** or **OCR Image**,
+  which would fetch or open it; and
+- refuses a jq filter that uses `import`, `include`, or `modulemeta`, which
+  load files by name.
+
+Make a tool ask first if it needs any of these.
 
 `filesystem_write_file` asks first. One call carries at most 96 KiB of
 characters, so an app sends a larger file in parts. `filesystem_read_file`
@@ -476,6 +493,10 @@ Both ask first and show exactly what will be added or replaced. They work on
 UTF-8 text files of up to 10 MiB, and everything outside the change stays as
 it was. If another app changes the file before the edit is saved, nothing is
 saved.
+
+The tools that write files refuse a skill's `SKILL.md` and `references` files
+in [My Skills](#my-skills); only the [Skills tools](#skills-tools) change
+those.
 
 `filesystem_upload_file` (**Upload File**) is for apps that support MCP file
 uploads. You approve the destination and the file's name, type, and size on
@@ -514,6 +535,13 @@ All**.
   automatically.
 - If a server relabels a shared tool that asked first as read-only, that tool
   becomes Not Shared until you review it.
+- A tool the server marks read-only runs without asking, so its paths follow
+  the [File Transfer folder rules](#built-in-file-transfer-tools). MacRemote
+  starts every server it launches in an empty folder, so a relative path names
+  nothing.
+- An import refuses a literal header that looks like a credential, such as
+  `Authorization: Basic …`, a `Cookie`, or a long token, instead of saving it
+  in plain text. Put the value in an environment variable.
 - Only servers on this Mac can be imported, not remote HTTPS servers.
 - A server that requires its own sign-in shows **Sign In…**. MacRemote keeps
   that sign-in in your Keychain. **Sign Out** removes it.
@@ -533,32 +561,113 @@ under **Not Yet Added** with an **Add** button. See [Presets](#presets) for how
 their tools stay current, and [Federico Viticci tools](FEDERICO_CLI_TOOLS.md)
 for the full list.
 
-### Skills
+## Skills
 
-Apps that support MCP skills, such as Claude Code, can get skills from
-MacRemote. A skill is a short guide an assistant reads before it uses tools.
-In Claude Code, shared skills appear as `<connector>:macremote` and so on.
+A skill is a Markdown file of instructions that an assistant reads before it
+does a kind of task: how to use a tool, how you like a report written, which
+folder holds your notes. Apps that support MCP skills, such as Claude Code, get
+the skills you share from MacRemote by themselves. In Claude Code, shared
+skills appear as `<connector>:macremote` and so on. Apps without skills support
+can read them through the [Skills tools](#skills-tools).
 
-- **macremote**, MacRemote's own skill, explains how its tools work: there is
-  no shell, some tools ask first on your Mac, what each result code means, and
-  how File Transfer and download links work. It is shared by default.
-- An MCP server you imported can offer its own skills. MacRemote reads them
-  when it imports or refreshes that server.
-- MacRemote also finds skills already on your Mac for the tools you use
-  through it, in `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`,
-  and Claude Code plugins. It reads only skills whose name matches a
-  command-line tool or MCP server you have in Tools, and looks when MacRemote
-  opens and when you scan. Because these skills were written for a terminal,
-  MacRemote adds a short note telling the assistant which MacRemote tools to
-  use instead. The note names only tools you share.
-- Every skill except **macremote** starts Not Shared, because a skill's text
-  becomes instructions for the assistant.
+Skills have their own page, **Skills** (⌘3). It lists every skill MacRemote
+knows, in four groups:
 
-Skills live in **Tools**. Each page lists the skills for its tools at the top,
-with where each comes from and a **Shared** switch. Select a skill to read
-exactly what an app gets, MacRemote's note included. A skill MacRemote can't
-share says why, and so does a shared skill apps don't get, for example when
-none of its tools are shared.
+- **My Skills**: your own skills, in a folder you choose. See
+  [My Skills](#my-skills).
+- **Built into MacRemote**: **macremote**, MacRemote's own skill. It explains
+  how its tools work: there is no shell, some tools ask first on your Mac, what
+  each result code means, and how File Transfer, download links, and the Skills
+  tools work. It is shared by default.
+- **From MCP Servers**: skills an MCP server you imported offers. MacRemote
+  reads them when it imports or refreshes that server.
+- **Found on This Mac**: skills already on your Mac for the tools you use
+  through MacRemote, in `~/.claude/skills`, `~/.codex/skills`,
+  `~/.agents/skills`, and Claude Code plugins. MacRemote reads only skills
+  whose name matches a command-line tool or MCP server you have in Tools, and
+  looks when it opens and when you scan. Because these skills were written for
+  a terminal, MacRemote adds a short note telling the assistant which MacRemote
+  tools to use instead. The note names only tools you share.
+
+Each row has a **Share** switch. Every skill except **macremote** and the ones
+you create in MacRemote starts Not Shared, because a skill's text becomes
+instructions for the assistant. A row shows what apps actually get: a skill
+MacRemote can't share says why, and so does a shared skill apps don't get, for
+example when none of its tools are shared.
+
+Filter the list with the **All**, **Shared**, **Not Shared**, and **Issues**
+chips. **Issues** shows every skill with a warning, such as a header MacRemote
+can't read. The **Filter** menu shows one group, and **Sort By** sorts by name
+or date modified.
+
+### My Skills
+
+**My Skills** is a folder of your own skills. On the Skills page, choose
+**Choose Folder…** to use any folder on your Mac, or let MacRemote create
+`~/MacRemote Skills`. **Change Folder…** picks another one later. Each folder
+inside it with a `SKILL.md` is one skill, with optional Markdown files in a
+`references` folder. Your skills don't need to match a tool.
+
+- MacRemote watches the folder. Edit a skill in any editor and apps get the
+  new text the next time they read it, without asking you again. Activity notes
+  each skill that appears, changes, or leaves.
+- A skill you create in MacRemote (**New Skill…** on the Skills page, or
+  **File ▸ New Skill…**, ⌥⌘N) starts Shared. Skills that were already in the
+  folder, or that another app or an assistant puts there, start Not Shared.
+- A skill's row can be renamed, revealed in Finder, opened in your default
+  editor, or moved to the Trash.
+- A skill whose folder is a link to one elsewhere opens read-only: edit,
+  rename, or remove it where it lives, and MacRemote picks up the change.
+- My Skills is the only place MacRemote writes skills. It never changes a skill
+  found on this Mac or one from an MCP server.
+
+### Editing a skill
+
+Select one of your skills to edit it in MacRemote.
+
+- Its name and description are fields instead of YAML. The description is the
+  text an app reads before it decides to load the skill, so it says what the
+  skill is for and when to use it.
+- A rail shows what an app loads and when: the name and description always,
+  `SKILL.md` when the skill is used, and each reference file only when it's
+  needed. Each part shows its size against Claude's limits as you type.
+- The text highlights headings and code, and checks every `references/` file
+  it names: click one to open it, or to create a missing one. It also
+  recognizes MacRemote tool names and ids, and marks ones you don't share and
+  ids that don't exist.
+- Save with ⌘S. If the file changed on disk while you were editing, MacRemote
+  asks which version to keep. It never saves over a change it hasn't shown you.
+
+Every other skill opens in the same layout, read-only, showing exactly what
+apps read, MacRemote's note included: the description, the rail with its
+sizes, the outline, and the checks. A skill found on this Mac that MacRemote
+can't offer shows its files as saved, under the reason.
+
+A skill's header is the YAML block at the top of `SKILL.md`. MacRemote reads
+the YAML that skills use, including nested lists and maps, `[a, b]` lists, and
+`# comment` lines. A value that YAML versions read differently, such as `off`
+or `yes`, is refused with the line it's on; put it in quotes. When MacRemote
+changes a header, it changes only that field, so your comments and the rest of
+the header stay as you wrote them.
+
+### Skills tools
+
+Five built-in tools work with skills. Like every built-in tool, they start Not
+Shared.
+
+- `skills_list` and `skills_get` (**List Skills** and **Get Skill**) let an app
+  without MCP skills support read the skills you share, exactly as apps with
+  skills support get them. A skill you don't share looks the same to them as
+  one that doesn't exist.
+- `skills_create`, `skills_edit`, and `skills_rename` let an assistant work on
+  your My Skills folder. They ask you on every call and can never be set to
+  Always Allow, and a skill an assistant creates starts Not Shared. There is no
+  tool that deletes a skill.
+- The File Transfer tools that write files refuse a skill's `SKILL.md` and
+  `references` files in My Skills, so Always Allow on a file tool can't change
+  what your apps read as instructions. They can still read a skill's files,
+  like any file in your File Transfer folders, even when the skill is Not
+  Shared.
 
 ## Presets
 
@@ -646,8 +755,10 @@ name. The name proves nothing. So a sign-in shows a code in two places:
 Approve only when the six-digit code on your own sign-in page matches the code
 in MacRemote. If you did not start a sign-in, deny the request.
 
-A sign-in request expires after 5 minutes. One app can have 2 sign-in requests
-waiting. All apps together can have 16.
+A sign-in request expires after 5 minutes. Each address can have 4 sign-in
+requests waiting, 2 of them for any one app; an IPv6 address counts by its /64
+block. All apps together can have 16. When the list of apps that registered is
+full, a new sign-in drops the oldest app that never finished signing in.
 
 ### Managing apps
 

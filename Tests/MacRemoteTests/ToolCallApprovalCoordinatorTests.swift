@@ -255,6 +255,44 @@ struct ToolCallApprovalArgumentTests {
         #expect(ToolCallApprovalArgument(name: "data", value: .string("a\n\tb")).displayValue == "a\n\tb")
     }
 
+    /// Blank and ignorable characters draw as nothing, so a long run of them
+    /// can push the rest of a value out of sight. An emoji keeps its one
+    /// variation selector.
+    @Test func blankCharactersAreWrittenOut() {
+        let value = "x.y=\u{2800}\u{3164}\u{A0}\u{34F}\u{FE0F}\u{E0100} push"
+        #expect(ToolCallApprovalArgument(name: "args", value: .string(value)).displayValue
+            == "x.y=\\u{2800}\\u{3164}\\u{A0}\\u{34F}\\u{FE0F}\\u{E0100} push")
+        #expect(ToolCallApprovalArgument(name: "title", value: .string("Call mom \u{2764}\u{FE0F}")).displayValue
+            == "Call mom \u{2764}\u{FE0F}")
+    }
+
+    /// A bridged tool's argument names come from the app. A name is one line
+    /// with nothing hidden, so it cannot pass for the card's own text.
+    @Test func argumentNamesAreWrittenOutOnOneLine() {
+        let argument = ToolCallApprovalArgument(name: "No arguments\n\n\u{202E}", value: .string(""))
+        #expect(argument.displayName == "No arguments\\u{A}\\u{A}\\u{202E}")
+        #expect(ToolCallApprovalArgument(name: "item_id", value: .string("7")).displayName == "item_id")
+    }
+
+    /// The sign-in card names where the code goes. Only a web address has a
+    /// host that means anything: an app's own link type can put any name
+    /// there, so it is shown by its scheme, and a host with letters outside
+    /// ASCII is shown in its encoded form.
+    @Test func theReturnAddressCannotBorrowAHost() {
+        func destination(_ redirectURI: String) -> String {
+            ApprovalRequest(
+                id: UUID(), clientID: "c", clientTrustID: "t", clientName: "Claude", redirectURI: redirectURI,
+                issuer: "https://example.com", resource: "https://example.com/mcp", requestedScopes: [],
+                createdAt: Date(), state: .pending
+            ).redirectDestination
+        }
+        #expect(destination("https://claude.ai/api/mcp/auth_callback") == "claude.ai")
+        #expect(destination("http://127.0.0.1:8123/callback") == "127.0.0.1")
+        #expect(destination("evilapp://claude.ai/api/mcp/auth_callback") == "evilapp:")
+        #expect(destination("claude.ai:/callback") == "claude.ai:")
+        #expect(destination("https://cl\u{430}ude.ai/cb").hasPrefix("xn--"))
+    }
+
     /// A Flexible Command runs whatever arguments it is sent, so a Read-only
     /// label on one cannot be checked and must not skip approval.
     @Test func aFlexibleCommandAsksEvenWhenLabeledReadOnly() {

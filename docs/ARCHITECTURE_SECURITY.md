@@ -207,7 +207,9 @@ update. The record file itself is
 validated in the same pass — regular file, not a symlink, owner-only mode.
 Status displays use a separate no-hashing path (`stat`-class checks and the
 verification cache keyed on inode, modification time, and size); only the full
-verification authorizes a launch, and a supervised watchdog relaunch re-proves
+verification authorizes a launch, and a launch never uses that cache, because
+another process could rewrite the file and put back its size and modification
+time, and a supervised watchdog relaunch re-proves
 the session's pinned path off the main actor and fails the tunnel rather than
 substituting a different binary. Resolution order is the
 running process's pinned path, then the current supervised session's path, then
@@ -620,14 +622,45 @@ The ten `filesystem_*` tools execute in-process and are never written to
 `tools.json`. They are Not Shared on first sight. `FileTransferPathPolicy`
 decides every path.
 
-The same policy bounds process tools that run without asking
-(`ConfiguredToolExecutor.requireReachablePaths`). MacRemote cannot know which
-arguments a program treats as paths, so the rule is by shape: a value that is
-an absolute path must be reachable, and a value with a `..` component is
-refused. Every tool process starts in an empty folder that cannot be written
-to (`ProcessRunner.emptyWorkingDirectory`), so any other value names nothing
-outside it. Tools that ask first are not checked; the owner sees the path on
-the approval card.
+The same policy bounds every other tool that runs without asking
+(`ConfiguredToolExecutor.requireReachablePaths`): a Read-only Fixed Command,
+and a bridged tool, whose server and not the owner chose its read-only label.
+MacRemote cannot know which arguments a program or server treats as paths, so
+the rule is by shape (`FileTransferPathPolicy.requireReachable`):
+
+- A value that names a path must be reachable, and must not be a folder that
+  holds a protected location, which a search or listing would walk into. The
+  spellings read as a path are an absolute path, `~`, `~/…`, `~name/…` for a
+  user on this Mac, and a `file:` URL, percent-decoded until nothing changes
+  so an encoded or doubly encoded slash (`%2F`) counts as a slash. A relative
+  `file:` URL that climbs with `..` once decoded is refused.
+- A value with a `..` component is refused.
+- A path with an environment variable in it (`$HOME/…`, `/Users/${USER}/…`,
+  any `${…}` form) is refused: a program or server may expand it, and its value cannot be known
+  here.
+- For a process tool, a value that is no path but holds `:/` is refused: a
+  URL, or a path behind a protocol name. Many programs fetch or open those
+  where a file is expected: ffprobe reads any text file through
+  `concat:/a|/b`, and tesseract and pdftotext fetch `http://…`. A `file:` URL
+  is checked as a path under both ways programs read one (`file://Users/x`
+  is the path `/x` on host `Users` by the standard, and `//Users/x` to
+  ffmpeg). ffmpeg's programs read a protocol name even without slashes
+  (`http:host/file`), so an ffprobe, ffmpeg, or ffplay tool that runs
+  without asking refuses a value that starts with one
+  (`requireNoMediaProtocols`), checked by name like jq. A bridged tool's
+  URLs are its server's business.
+- Every tool process and every stdio MCP server starts in an empty folder that
+  cannot be written to (`ProcessRunner.emptyWorkingDirectory`), never where
+  the app started (`/`), so any other value names nothing outside it.
+
+For a process tool every argument value is checked except `stdin`. For a
+bridged tool every string in the arguments is checked, at any depth, keys
+included, trimmed as a server might trim it; only text of several lines is
+left alone. What the check cannot see is a path a program or server builds
+itself: from an option value such as `--file=/path`, from some other encoding,
+or against a folder of its own. An HTTP MCP server runs outside MacRemote, in
+whatever folder it started in, so a relative path is its own business. Tools
+that ask first are not checked; the owner sees the path on the approval card.
 
 For the File Transfer tools:
 
@@ -861,7 +894,12 @@ without affecting unrelated tools.
 
 HTTP and stdio MCP servers can be imported as ordinary MacRemote tools. Secrets
 are referenced from environment or supported config fields and resolved at
-call time; secret-looking literal headers are not copied into the registry.
+call time. A literal header that looks like a credential is never copied
+into the registry: the import is refused when the header's name names one
+(`Authorization`, `Cookie`, anything with auth, key, token, session, and
+similar), or its value starts with an authorization scheme or holds a long
+token (`LocalMCPScanner.looksLikeCredentialHeader`). The owner moves such a
+value into an environment variable.
 The remote client sees only MacRemote's authenticated tool, never the upstream
 endpoint, process, credentials, or whole upstream catalog.
 
@@ -903,13 +941,17 @@ Invariants:
   MacRemote never sends a code or token in the clear to another machine. The
   check runs when metadata is read and again whenever a stored endpoint is
   used.
-- Authorization server metadata must name the issuer it was fetched for, and
-  a protected-resource document for another origin is ignored.
+- Authorization server metadata must name the issuer it was fetched for when
+  the server named its authorization server. An older server that names none
+  is read at its own address, and that document's issuer is used: the server
+  controls its own address either way. A protected-resource document for
+  another origin is ignored.
 - Callers that find the same expired token share one refresh, so a refresh
   token is never presented twice.
-- The reply listener exists only for one attempt, answers exactly one
-  `GET /callback`, checks `state` before anything else, and closes. Any other
-  request gets a static page and never completes a sign-in.
+- The reply listener exists only for one attempt, takes the first
+  `GET /callback` that carries the attempt's `state`, and closes. Any other
+  request, including a callback with another `state` from some other process
+  on this Mac, gets a static page and neither completes nor ends the sign-in.
 - MacRemote registers as a public client with `token_endpoint_auth_method:
   none` and the exact redirect URI it is listening on. It never asks for or
   stores a client secret.
@@ -1067,16 +1109,27 @@ MacRemote therefore ties the request on the Mac to the person who started it:
 - The browser page of whoever started the sign-in shows a six-digit code
   derived from the random request ID (`ApprovalRequest.verificationCode`). The
   approval card on the Mac shows the same code and the destination the sign-in
-  returns to: the host of a web address, or the scheme of an app link. The
-  owner approves only when the code on their own sign-in page matches.
+  returns to: the host of a web address, or the scheme of an app link
+  (`ApprovalRequest.redirectDestination`). Only an `https:` or loopback
+  `http:` address is shown by its host: an app link such as
+  `anyapp://claude.ai/…` goes to whatever app owns `anyapp:`, so it is shown
+  as `anyapp:`. A host with letters outside ASCII is shown encoded (`xn--…`),
+  so a look-alike letter cannot pass for a known name. The owner approves
+  only when the code on their own sign-in page matches.
 - An app name is untrusted text. `sanitizeClientName` keeps letters, digits,
   spaces, and plain punctuation, drops control and invisible characters and
   symbols such as a check mark, and cuts the name to 60 characters. A name
   recovered for an app that registered none (`recoveredClientName`) is
   cosmetic and changes no decision.
-- Pending sign-ins are capped at 2 for one client ID and 16 in total. The caps
-  are checked before anything is stored, so a refused request leaves no client
-  record behind. A request expires after 5 minutes and then leaves the queue,
+- Pending sign-ins are capped per caller and in total. A caller is the address
+  Cloudflare saw (`LocalMCPServer.publicCaller`, an IPv6 address by its /64);
+  one caller may hold 4, and 2 for any one client ID, so a stranger who
+  borrows Claude's published client ID cannot hold Claude's place for the
+  owner. Requests made on this Mac have no per-caller share; the per-app
+  limit counts them together, and all requests share the total of 16. A
+  stranger with many addresses can still fill the queue, for 5 minutes at a
+  time. The caps are checked before anything is stored, so a refused request
+  leaves no client record behind. A request expires after 5 minutes and then leaves the queue,
   the Dock badge, and the menu bar count without waiting for another request
   to arrive.
 - Every return address is validated before use: HTTPS, loopback HTTP, or a
@@ -1086,7 +1139,14 @@ MacRemote therefore ties the request on the Mac to the person who started it:
   web address.
 - An OAuth Client Secret app has no bound return address until its first
   sign-in completes with the secret. After that only the bound address is
-  accepted, because `/authorize` cannot check the secret.
+  accepted, because `/authorize` cannot check the secret. Signing the app out
+  drops the binding with the record; a code sent to another address is still
+  useless without the secret.
+- The client table holds 64 records. Every way a record is made (`POST
+  /register`, a published client ID, a returning app, a Client Secret app) goes
+  through `requireRoomForClientLocked`, which at the cap drops the oldest
+  record with no pending or approved sign-in and no live token. Registrations
+  from strangers therefore cannot lock out a returning app.
 - Switching the sign-in method signs out every app the new method does not
   admit. See
   [Token rotation and sign-in methods](#token-rotation-and-sign-in-methods).
@@ -1142,9 +1202,10 @@ redeeming the code. Client credentials are issuer-bound and must not be reused
 if that issuer changes.
 
 PKCE is S256-only. The verifier is validated as 43–128 unreserved characters
-before challenge comparison. `resource` is required through authorization and
-token exchange, and access tokens are accepted only for the current canonical
-MCP resource aliases. This prevents a token issued for another resource or
+before challenge comparison. `resource` is optional through authorization and
+token exchange: when present it must name MacRemote's canonical MCP resource,
+and when absent the grant is bound to that resource anyway. Access tokens are
+accepted only for the current canonical MCP resource aliases. This prevents a token issued for another resource or
 public origin from becoming a MacRemote bearer.
 
 Proof-of-possession is deferred in the same explicit way. MacRemote's access
@@ -1202,9 +1263,15 @@ What the owner approves is what runs:
 - The approval card shows every argument in full, in the form the tool will
   receive, including standard input (`ToolCallApprovalArgument`,
   `ApprovalArgumentList`). Each value sits in its own box and the list scrolls
-  instead of shortening anything. Control and invisible characters are written
-  as `\u{...}`, so a carriage return or a right-to-left override cannot
-  disguise a command. A list of command-line items is quoted so `["a b"]` and
+  instead of shortening anything. When the list holds more than its box
+  shows, a line under it says so and gives the number of arguments, so blank
+  lines or filler arguments cannot push the part that matters out of sight
+  unnoticed. Control, invisible, and blank characters are written as
+  `\u{...}`: a carriage return, a right-to-left override, every space but the
+  plain one, the characters Unicode marks ignorable, and the blank braille
+  cell. They cannot disguise a command or draw as empty space. An argument's
+  name gets the same treatment on one line, because a bridged tool's names
+  come from the app. A list of command-line items is quoted so `["a b"]` and
   `["a", "b"]` never look the same.
 - No surface approves without showing the arguments. A notification banner
   offers Deny only; any other response opens the request. The menu bar item

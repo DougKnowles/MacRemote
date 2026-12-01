@@ -8,6 +8,7 @@ final class ToolSurfaceRuntime: ToolExecuting, @unchecked Sendable {
     private let mcpStdioBridgeClient: MCPStdioBridgeClient
     private var tools: [ToolDefinition]
     private var preExecutionCheck: (@Sendable (ToolDefinition) async throws -> Void)?
+    private var skills: SkillToolContext?
 
     init(
         tools: [ToolDefinition] = [],
@@ -35,6 +36,22 @@ final class ToolSurfaceRuntime: ToolExecuting, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// What the Skills tools read and change (SPEC D90); AppModel installs it.
+    func setSkillToolContext(_ context: SkillToolContext?) {
+        lock.lock()
+        skills = context
+        lock.unlock()
+    }
+
+    /// The context AppModel installed, for the inspector's Test Tool.
+    var skillToolContext: SkillToolContext? { skillsSnapshot() }
+
+    private func skillsSnapshot() -> SkillToolContext? {
+        lock.lock()
+        defer { lock.unlock() }
+        return skills
+    }
+
     private func preExecutionCheckSnapshot() -> (@Sendable (ToolDefinition) async throws -> Void)? {
         lock.lock()
         defer { lock.unlock() }
@@ -57,7 +74,8 @@ final class ToolSurfaceRuntime: ToolExecuting, @unchecked Sendable {
         try ConfiguredToolExecutor(
             tools: toolsSnapshot(),
             environment: environment,
-            artifactStore: artifactStore
+            artifactStore: artifactStore,
+            skills: skillsSnapshot()
         )
         .validate(toolID: toolID, parameters: parameters)
     }
@@ -66,7 +84,8 @@ final class ToolSurfaceRuntime: ToolExecuting, @unchecked Sendable {
         ConfiguredToolExecutor(
             tools: toolsSnapshot(),
             environment: environment,
-            artifactStore: artifactStore
+            artifactStore: artifactStore,
+            skills: skillsSnapshot()
         )
         .uploadDestination(toolID: toolID, parameters: parameters)
     }
@@ -104,7 +123,8 @@ final class ToolSurfaceRuntime: ToolExecuting, @unchecked Sendable {
         return try await ConfiguredToolExecutor(
             tools: snapshot,
             environment: environment,
-            artifactStore: artifactStore
+            artifactStore: artifactStore,
+            skills: skillsSnapshot()
         )
             .execute(
                 toolID: toolID,

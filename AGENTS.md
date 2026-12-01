@@ -15,7 +15,7 @@ to pre-redesign patterns:
 
 - `docs/design/DESIGN-SPEC.md` — information architecture, every page's layout,
   onboarding flow, the parity mapping (§7), and the binding decision log (§1.2,
-  decisions D1–D89). When in doubt about *what* a screen does, this wins.
+  decisions D1–D90). When in doubt about *what* a screen does, this wins.
   Removing a feature is allowed when the decision log records it.
 - `docs/design/DESIGN-GUIDELINES.md` — the living rulebook: design tokens,
   component library, the Liquid Glass usage map, and the copy glossary. When in
@@ -422,7 +422,9 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
 ## Security invariants
 
 - Decide approval and "Asks First" with `ToolDefinition.asksBeforeRunning`,
-  never `capability != .readOnly`.
+  never `capability != .readOnly`. A tool that `refusesAlwaysAllow` (the
+  Skills tools that change My Skills, D90) asks on every call with no
+  exception: the grant store keeps no grant for it and no surface offers one.
 - File Transfer path decisions belong to `FileTransferPathPolicy` and compare
   file identity, not spelling; directory walks, searches, and archives must
   skip protected locations (`isProtected(path:)`, `isProtectedEntry`,
@@ -432,15 +434,28 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
 - Anything Spotlight or another index returns is checked against the policy
   path by path before it is shown (`FileNameSearch.spotlight`).
 - An approval shows every argument in full (`ApprovalArgumentList`); never
-  shorten, summarize, or re-parse what the owner approves.
+  shorten, summarize, or re-parse what the owner approves. Names and values
+  are drawn through `displayName` / `displayValue`, which write out hidden
+  and blank characters, and the list says when it holds more than is in view.
+  The sign-in card names a host only for a web address
+  (`redirectDestination`).
 - No surface may approve without showing the arguments or the sign-in code
   (`ApprovalRequest.verificationCode`): no Approve in notifications, no
   "approve all".
 - Validate a call (`ToolExecuting.validate`) before requesting approval.
 - A tool that runs without asking may only be pointed at files inside the
-  allowed folders (`requireReachablePaths`), and every tool process starts in
-  an empty, read-only folder (`ProcessRunner.emptyWorkingDirectory`). Do not
-  give a tool process the app's own working directory.
+  allowed folders, and never at a folder that holds a protected location
+  (`requireReachablePaths`). Bridged tools are checked too: their server, not
+  the owner, picked the read-only label. A jq tool that runs without asking
+  refuses module loading (`requireNoJQModuleLoading`), and a process tool
+  refuses a URL or a path behind a protocol name (`PathError.urlOrProtocol`):
+  ffprobe, tesseract, and pdftotext open those where a file is expected
+  (an ffmpeg program also refuses a bare protocol name,
+  `requireNoMediaProtocols`).
+  Every tool process
+  and every stdio MCP server starts in an empty, read-only folder
+  (`ProcessRunner.emptyWorkingDirectory`). Do not give either the app's own
+  working directory: it is `/`, where a relative path names any file.
 - Serialize JSON with `JSONSerialization.checkedData`; `data(withJSONObject:)`
   raises an uncatchable exception on non-finite numbers.
 - Read pipes and files with calls that return errors (`read(2)`/`poll(2)`,
@@ -453,7 +468,9 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
 - Sharing is fail-closed: a tool the app did not save itself starts Not Shared
   (`knownToolFingerprintsKey`).
 - Unauthenticated endpoints must check their caps before storing anything
-  (`requirePendingCapacityLocked`, `PublicRequestRateLimiter`).
+  (`requirePendingCapacityLocked`, `PublicRequestRateLimiter`). Per-caller
+  limits key on `LocalMCPServer.publicCaller`, and every way an OAuth client
+  record is made goes through `requireRoomForClientLocked`.
 
 ## Skills over MCP (D84)
 
@@ -476,8 +493,9 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   fetch upstream when a remote app lists skills. Skills are optional: their
   read has its own short deadline after the tools, and a slow or failed read
   costs only the skills.
-- Look for skills on this Mac only at launch and when the owner scans, never
-  for an app's request. Like every scanner, run nothing and open no
+- Look for found skills on this Mac only at launch and when the owner scans,
+  never for an app's request. My Skills (D90) is read at launch, when its
+  folder changes, and after a write to it. Like every scanner, run nothing and open no
   connection; never follow a link out of a resolved skill folder, and skip
   protected locations.
 - The bridged and found notes and the name-clash rename must stay
@@ -487,9 +505,50 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   shared tool stays listed but is left out of what apps get, with a reason.
   A Markdown file in `references/` that can't be read refuses the skill; a
   skill is never served without one of its files.
-- The Tools page shows what the served catalog does (`AppModel.skillState`,
+- The Skills page shows what the served catalog does (`AppModel.skillState`,
   `skillPreview`), never the Share switch alone: a shared skill apps don't get
   must not look shared.
+
+## My Skills (D90)
+
+- The owner's one chosen folder is the only place MacRemote writes skills.
+  Read it with `FoundSkillScanner.readSkillFolder`, the found-skill rules, and
+  never require a tool-family match. Refuse a protected location as the
+  folder.
+- Every write (the Skills page, the editor, the Skills tools) goes through
+  `MySkillsFolder`, which saves with `NativeToolExecutor.rewriteTextFile` /
+  `createTextFile` under a path policy that reaches only the folder. Never
+  write a skill file another way, never follow a link, and never write to a
+  skill whose folder is not directly inside My Skills.
+- Sharing defaults: created on the Skills page starts Shared; anything else
+  that appears (pre-existing, another app, `skills_create`) starts Not Shared.
+  A rename MacRemote makes carries the choice; any read of a folder that
+  exists, at launch too, forgets the choice of a skill it doesn't find (but
+  keeps the choice behind a link there that leads nowhere), and
+  choosing another folder (by real path) forgets them all. Keep these rules in
+  `AppModel+MySkills.swift`.
+- Never act through a link: a linked skill folder is read (and watched where
+  it leads) but never renamed, edited, or trashed.
+- The Skills tools' read half answers only from the served catalog, with the
+  same words for a skill that is not shared as for one that does not exist.
+  Before approval, a write call checks a skill's existence or contents only
+  when apps already get it (`validateSkillsCall`); otherwise after approval.
+  The write tools ask on every call and never take Always Allow; there is no
+  delete tool. A write lands through `SkillToolContext.didChange` before the
+  tool answers. Nothing is read through a link before approval either
+  (`planEdit`).
+- The File Transfer write tools refuse a skill's SKILL.md and anything in
+  its `references` (`NativeToolExecutor.isSkillFile`): an Always Allow on
+  Write File must not change what every connected app reads as instructions.
+  Other files in a skill's folder are ordinary files, and the read tools
+  follow the File Transfer folders, so Not Shared does not hide a skill's
+  file from them.
+- The editor never writes over a change it has not seen: a save passes the
+  text it opened, and a different or removed file on disk becomes a
+  conflict. Every read of My Skills syncs every open editor. Header edits go
+  through `SkillFrontmatter.setting`, never by rewriting the block, and any
+  value MacRemote writes into a header (a new skill's name too) goes through
+  it, so YAML never reads it as something else.
 - `Resources/Skills/macremote/SKILL.md` describes what is true on `main`. Change
   it with the behavior it describes.
 

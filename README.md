@@ -3,14 +3,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/viticci/MacRemote/releases"><b>Download MacRemote 1.0</b></a><br>
+  <a href="https://github.com/viticci/MacRemote/releases"><b>Download MacRemote 1.2</b></a><br>
   macOS 26 or later · Apple silicon and Intel · Free and open source (MIT)
 </p>
 
 <p align="center">
   <a href="INSTALL.md">Install</a> ·
   <a href="docs/GUIDE.md">Guide</a> ·
-  <a href="docs/releases/1.1.2.md">Release Notes</a> ·
+  <a href="docs/releases/1.2.md">Release Notes</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
 
@@ -31,6 +31,10 @@ The idea is simple: your Mac, your rules. You choose every tool an app can see. 
 - **Shares the tools you choose.** Add a command-line app, a single workflow
   from one, or a whole bundle from the Library. Apps see tools whose **Share**
   switch is on, and you can turn it off for any tool.
+- **Keeps your skills in one place.** Write and edit your own skills in
+  MacRemote, and share them with every app you connect, along with skills
+  from your MCP servers and the ones already on your Mac. Apps without skills
+  support can read them too.
 - **Brings your existing MCP servers along.** MacRemote can import the MCP
   servers you've already set up for Claude Desktop, Claude Code, Codex, Cursor,
   VS Code, and others, and share them from one place.
@@ -81,7 +85,7 @@ ChatGPT or Claude), and at least one tool to share. You don't need Xcode,
 Homebrew, or a Cloudflare account. MacRemote installs and verifies the one
 helper it needs by itself.
 
-1. **Download it.** Get `MacRemote-1.1.2-macos-universal2.zip` from the
+1. **Download it.** Get `MacRemote-1.2-macos-universal2.zip` from the
    [latest release](https://github.com/viticci/MacRemote/releases) on GitHub.
 2. **Install it.** Unzip it, move **MacRemote** to Applications, and open it.
    It's signed and notarized by Apple, so it opens like any other app.
@@ -107,10 +111,10 @@ ChatGPT users should also read
 | Read this | For |
 |---|---|
 | [Install](INSTALL.md) | Your first run, step by step, and building from source |
-| [Guide](docs/GUIDE.md) | Everything else: sign-in methods, Cloudflare, approvals, File Transfer, permissions, and troubleshooting |
+| [Guide](docs/GUIDE.md) | Everything else: sign-in methods, Cloudflare, approvals, File Transfer, skills, permissions, and troubleshooting |
 | [Connect ChatGPT](docs/CHATGPT.md) | Adding MacRemote to ChatGPT, and what has not been checked yet |
 | [Federico Viticci tools](docs/FEDERICO_CLI_TOOLS.md) | What MacRemote shares from my command-line apps |
-| [Release notes for 1.1.2](docs/releases/1.1.2.md) · [1.1.1](docs/releases/1.1.1.md) · [1.1](docs/releases/1.1.md) · [1.0](docs/releases/1.0.md) | What changed in 1.1.2, 1.1.1, and 1.1, and what MacRemote 1.0 does and its known limits |
+| [Release notes for 1.2](docs/releases/1.2.md) · [1.1.2](docs/releases/1.1.2.md) · [1.1.1](docs/releases/1.1.1.md) · [1.1](docs/releases/1.1.md) · [1.0](docs/releases/1.0.md) | What changed in each update, and what MacRemote 1.0 does and its known limits |
 | [Security](SECURITY.md) | The rules, and how to report a problem |
 | [Architecture and Security](docs/ARCHITECTURE_SECURITY.md) · [Threat Model](docs/THREAT_MODEL.md) | How it all works, and why |
 

@@ -8,7 +8,8 @@ import Foundation
 ///
 /// 1. A bridged MCP server is one family, keyed by the same server identity
 ///    the Tools page groups by.
-/// 2. The built-in File Transfer tools are one family.
+/// 2. The built-in File Transfer tools are one family, and the built-in
+///    Skills tools (SPEC D90) another.
 /// 3. A catalog provider (`provider.frames`) is one family, matched by its
 ///    stable tool-ID prefix, so the key does not depend on where the
 ///    executable is installed or whether it is detected right now.
@@ -21,6 +22,7 @@ struct ToolFamily: Identifiable, Hashable, Sendable {
     let name: String
 
     static let fileTransferID = "builtin.file-transfer"
+    static let skillsID = "builtin.skills"
     static let unnamedServerName = "Local MCP Server"
 
     init(id: String, name: String) {
@@ -34,6 +36,8 @@ struct ToolFamily: Identifiable, Hashable, Sendable {
                 id: Self.bridgeIdentity(of: tool),
                 name: tool.mcpBridgeServerName ?? Self.unnamedServerName
             )
+        } else if tool.backend == .native, tool.nativeToolID?.isSkillsTool == true {
+            self.init(id: Self.skillsID, name: "Skills")
         } else if tool.backend == .native {
             self.init(id: Self.fileTransferID, name: "File Transfer")
         } else if let provider = DefaultToolPresetCatalog.provider(forToolID: tool.id) {

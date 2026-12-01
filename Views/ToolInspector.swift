@@ -114,7 +114,13 @@ extension AppModel {
             let name = tool(id: toolID)?.name ?? "This tool"
             return .failed("\(name) changed publisher since you added it — review before sharing again.")
         }
-        let executor = ConfiguredToolExecutor(tools: allTools, environment: ExecutableLocator.toolEnvironment)
+        // The Skills tools (SPEC D90) need what the server gives them. A
+        // write runs here like any other tool's: the owner is the one asking.
+        let executor = ConfiguredToolExecutor(
+            tools: allTools,
+            environment: ExecutableLocator.toolEnvironment,
+            skills: toolSurfaceRuntime.skillToolContext
+        )
         do {
             let outcome = try await executor.execute(toolID: toolID, parameters: parameters)
             if outcome.succeeded {
@@ -1123,6 +1129,11 @@ private struct ToolPermissionsTab: View {
             if !tool.asksBeforeRunning {
                 // D79: a read-only tool never asks, so there is no switch to offer.
                 Text("Every app. Read-only tools never ask, so there is nothing to allow.")
+                    .font(TypeRamp.rowDetail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if tool.refusesAlwaysAllow {
+                // D90: a tool that changes My Skills takes no grant, so there is no switch to offer.
+                Text("No app. A skill's text reaches every app's assistant, so MacRemote asks you before each change.")
                     .font(TypeRamp.rowDetail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {

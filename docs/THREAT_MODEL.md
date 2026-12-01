@@ -200,10 +200,14 @@ defense is a six-digit code shown on the browser page of whoever started the
 sign-in and on the Mac's approval card, with the destination the sign-in
 returns to; the owner approves only when the code on their own page matches.
 App names are reduced to plain text so a name cannot carry a fake badge or
-hidden characters. Pending sign-ins are capped per client and in total and
-expire after 5 minutes, so a stranger cannot bury the owner's request. Every
+hidden characters. Pending sign-ins are capped per caller address (an IPv6
+address by its /64), per app within one caller, and in total, and expire after
+5 minutes, so a stranger at one address cannot bury the owner's request, even
+with Claude's published client ID. A stranger with many addresses can still
+fill the queue for 5 minutes at a time. Every
 return address is validated, including for OAuth Client Secret apps, and a
-Client Secret app's address stays bound after its first completed sign-in. The
+Client Secret app's address stays bound from its first completed sign-in until
+it is signed out; a code sent elsewhere is useless without the secret. The
 mechanism is in
 [Sign-in approval](ARCHITECTURE_SECURITY.md#sign-in-approval).
 
@@ -264,8 +268,9 @@ from the Library starts Not Shared.
 Approval is a decision about specific arguments, so the prompt must show them. A
 shortened or summarized argument, an invisible character, or an approve button
 on a surface that shows nothing would let a model run something the owner never
-saw. The approval card shows every argument in full with invisible characters
-written out. Notification banners offer Deny only, and the Requests menu acts
+saw. The approval card shows every argument in full with invisible and blank
+characters written out, in names as well as values, and says when the list
+holds more than is in view. Notification banners offer Deny only, and the Requests menu acts
 only on the request on screen. A call is validated before the owner is asked,
 so a prompt always describes a call that can run. A call waits 90 seconds, inside
 the usual timeout of the public link and the app (Cloudflare's current default
@@ -467,11 +472,28 @@ bytes lost at the configured hard cap, and a preservation failure is
 
 A read-only Fixed Command runs without asking, so one that takes a file path
 could otherwise read any file. Such a tool can only be pointed at files inside
-the allowed folders: an absolute path must be reachable, a value containing
-`..` is refused, and tool processes start in an empty folder. The check is by
-the shape of each value, so it does not see a path a program builds itself, for
-example from an option value such as `--file=/path`. Share read-only tools
-with that in mind.
+the allowed folders: a value that names a path (an absolute path, `~`, `~/…`,
+`~name/…` for a user on this Mac, or a `file:` URL) must be reachable and must not be a folder that holds a protected location (a search
+of the home folder would walk into `~/.ssh`), a value containing `..` is
+refused, so is a path with an environment variable in it (`$HOME/…`), and
+tool processes start in an empty folder. A bridged tool its server marks
+read-only gets the same check on every string in its arguments, trimmed as a
+server might trim it; only text of several lines is left alone. A stdio MCP
+server starts in the same empty folder, not where the app started (`/`,
+where `Users/name/.ssh/id_rsa` names a real file), so a relative path names
+nothing. The check is by the shape of each value, so it does not see a path
+a program or server builds itself: from an option value such as
+`--file=/path`, from some other encoding, against a folder of its own (an
+HTTP MCP server runs outside MacRemote, in whatever folder it started in), or
+through a symbolic link inside an allowed folder that a program follows.
+Many programs also take a URL or a protocol where a file is expected:
+ffprobe reads any text file through `concat:`, and tesseract and pdftotext
+fetch `http://`. A process tool that runs without asking therefore refuses a
+value that is no path but holds `:/`, which also means a search pattern or
+filter cannot contain a literal URL. jq is the one program checked by name: its filters can load any file
+with `import`, `include`, or `modulemeta`, so a jq tool that runs without
+asking refuses a filter that mentions them. Share read-only tools with that
+in mind.
 
 The built-in File Transfer tools reach the filesystem directly rather than
 through a delegated CLI, and reading needs no approval. A list of forbidden
@@ -740,7 +762,9 @@ Controls:
 - **Exact headers.** Every SKILL.md header is read by one reader
   (`SkillFrontmatter`) that accepts a documented YAML subset and refuses the
   rest, so the frontmatter an app lists is the frontmatter its model reads. A
-  bridged header must equal its server's listing field by field.
+  header holding U+0085, U+2028, or U+2029 is refused: YAML 1.1 readers end a
+  line there and would see extra entries. A bridged header must equal its
+  server's listing field by field.
 - **Verified digests.** Each upstream file must match the size and SHA-256 its
   server listed, or the skill is refused. A skill whose files are `"dynamic"` is
   skipped. What the server serves carries digests over the exact bytes it

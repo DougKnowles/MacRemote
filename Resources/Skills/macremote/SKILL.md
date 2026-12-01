@@ -27,12 +27,21 @@ Read-only tools run right away. Write and Destructive tools, and every Flexible
 Command, ask the owner first: the request appears in a window on the Mac, with
 every argument in full, and the owner approves or declines it there.
 
+Because a read-only tool runs unasked, any path you give it must be in the
+folders the owner allowed (see File Transfer below), and it can't be a folder
+that holds a protected location, such as the home folder: search a folder
+inside it instead. A read-only tool that runs a program also refuses a web
+address or a path behind a protocol name (`http://…`, `concat:/…`), a path
+with `..`, and one with a variable such as `$HOME`. A jq filter that runs
+unasked can't use `import`, `include`, or `modulemeta`. A refusal says why,
+with `reason: "invalid_argument"`.
+
 - The call waits up to 90 seconds for an answer. Tell the user to check their
   Mac when you make a call that asks first.
 - Some tools ask on every call, even after earlier approvals. Treat a prompt as
   likely.
 - The owner can choose Always Allow for your app, and then the tool runs without
-  asking.
+  asking. The Skills tools that change skills never take Always Allow.
 - A declined or expired call did not run. Do not send it again unless the user
   asks.
 
@@ -121,6 +130,19 @@ why; for a path outside the allowed folders, the message names the ones you can
 reach. `filesystem_download_zip` checks the entries of `paths`, and whether a
 folder contains a protected location, as it makes the zip: a refusal there
 fails the call with `reason: "nonzero_exit"`, and `stdout` says why.
+
+## Skills tools
+
+Five built-in tools work with skills, if the owner shared them.
+
+- `skills_list` and `skills_get` list and read the skills the owner shares,
+  exactly as the MCP Skills extension serves them, for an app without it.
+- `skills_create`, `skills_edit`, and `skills_rename` change only the owner's
+  My Skills folder, and ask on every call. A new skill starts Not Shared.
+  `skills_edit` works like `filesystem_replace_in_file`: `find` must appear
+  exactly once, in `SKILL.md` or a file in `references/`. Pass a file's
+  `path` from `skills_get` as `file`. The file tools refuse a skill's
+  `SKILL.md` and `references/` files; use these tools for them.
 
 ## Finding tools
 

@@ -1134,6 +1134,12 @@ fileprivate final class MCPStdioSession: @unchecked Sendable {
             _ = posix_spawn_file_actions_addclose(&fileActions, descriptor)
         }
 
+        // The server starts in the empty folder process tools start in, not
+        // where the app did: from "/", a relative path names any file.
+        if let folder = ProcessRunner.emptyWorkingDirectory() {
+            _ = posix_spawn_file_actions_addchdir(&fileActions, folder.path)
+        }
+
         // CLOEXEC_DEFAULT: the server gets only the three descriptors set up
         // above, never another server's pipes or any other open file.
         guard posix_spawnattr_setflags(

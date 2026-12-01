@@ -37,6 +37,30 @@ enum NativeToolIdentifier: String, Codable, Sendable {
     case fsReplaceInFile = "fs.replace_in_file"
     case fsDownloadFile = "fs.download_file"
     case fsDownloadZip = "fs.download_zip"
+    // The built-in Skills tools (SPEC D90), defined in `SkillToolCatalog`.
+    case skillsList = "skills.list"
+    case skillsGet = "skills.get"
+    case skillsCreate = "skills.create"
+    case skillsEdit = "skills.edit"
+    case skillsRename = "skills.rename"
+
+    /// One of the built-in Skills tools, a family of its own beside File Transfer.
+    var isSkillsTool: Bool {
+        switch self {
+        case .skillsList, .skillsGet, .skillsCreate, .skillsEdit, .skillsRename: true
+        default: false
+        }
+    }
+
+    /// A Skills tool that changes My Skills. A skill's text reaches every
+    /// app's model as instructions, so each of these asks the owner on every
+    /// call and never takes Always Allow.
+    var isSkillsWrite: Bool {
+        switch self {
+        case .skillsCreate, .skillsEdit, .skillsRename: true
+        default: false
+        }
+    }
 }
 
 enum MCPBridgeHeaderValueSourceKind: String, Codable, Sendable {
@@ -873,6 +897,14 @@ struct ToolDefinition: Identifiable, Codable, Hashable, Sendable {
     /// reads. A Read-only label on one would mean "runs anything, unasked".
     var asksBeforeRunning: Bool {
         capability != .readOnly || isGenericCLIAdapter
+    }
+
+    /// True for a tool no app may be allowed to run without asking: the
+    /// Skills tools that change My Skills (SPEC D90). Unlike `everyCall`,
+    /// which is a default the owner can override, this is a lock: the grant
+    /// store holds no grant for it and no surface offers Always Allow.
+    var refusesAlwaysAllow: Bool {
+        nativeToolID?.isSkillsWrite == true
     }
 
     var isMCPBridge: Bool {

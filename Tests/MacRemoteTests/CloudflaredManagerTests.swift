@@ -1094,6 +1094,39 @@ struct CloudflaredManagerTests {
         #expect(!FileManager.default.fileExists(atPath: tamperedStore.binaryURL.path))
     }
 
+    /// Another process can rewrite the helper in place and put back its
+    /// size and modification time, so the cache those key cannot vouch for
+    /// a launch.
+    @Test func aLaunchHashesEvenWhenTheCacheKeyStillMatches() throws {
+        let store = try makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.rootDirectory.deletingLastPathComponent()) }
+        _ = try installFixture(into: store)
+        let core = CloudflaredResolutionCore(
+            store: store,
+            externalResolver: { nil },
+            signatureReader: CountingSignatureReader()
+        )
+        let path = store.binaryURL.path
+        #expect(core.verifyLaunchPath(path))
+        let provenKey = CloudflaredInstallStore.integrityKey(forFileAt: store.binaryURL)
+
+        var info = stat()
+        #expect(lstat(path, &info) == 0)
+        var swapped = SyntheticRelease.defaultPayload
+        swapped[swapped.count / 2] ^= 0xFF
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        let handle = try FileHandle(forWritingTo: store.binaryURL)
+        try handle.write(contentsOf: Data(swapped))
+        try handle.close()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: path)
+        var times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)), info.st_mtimespec]
+        #expect(utimensat(AT_FDCWD, path, &times, 0) == 0)
+        #expect(CloudflaredInstallStore.integrityKey(forFileAt: store.binaryURL) == provenKey)
+
+        #expect(!core.verifyLaunchPath(path))
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
     @Test func aSessionPinThatFailsVerificationAbortsTheRelaunch() throws {
         let verifies = MutableFlag(true)
         let resolved = MutableBox("/usr/bin/true")

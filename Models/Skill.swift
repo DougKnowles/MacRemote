@@ -11,6 +11,9 @@ struct Skill: Identifiable, Hashable, Sendable {
     enum Origin: Hashable, Sendable {
         /// Shipped inside MacRemote (`Resources/Skills`).
         case builtIn
+        /// One of the owner's own skills, in the My Skills folder they chose
+        /// (SPEC D90). `folder` is the skill's real folder, links resolved.
+        case mySkills(folder: String)
         /// Read from a bridged MCP server that declares the Skills extension.
         /// `familyID` is the server's `ToolFamily.id`; `uri` is the skill's
         /// SKILL.md address on that server.
@@ -58,6 +61,8 @@ struct Skill: Identifiable, Hashable, Sendable {
         switch origin {
         case .builtIn:
             "builtin:\(name)"
+        case .mySkills(let folder):
+            Self.mySkillsID(folder: folder)
         case .bridgedServer(let familyID, _, let uri):
             "bridge:\(familyID):\(uri)"
         case .foundOnDisk(_, let source, let folder):
@@ -65,10 +70,11 @@ struct Skill: Identifiable, Hashable, Sendable {
         }
     }
 
-    /// The tool family the skill belongs to; nil for MacRemote's own.
+    /// The tool family the skill belongs to; nil for MacRemote's own and the
+    /// owner's, which belong to no tool.
     var familyID: String? {
         switch origin {
-        case .builtIn: nil
+        case .builtIn, .mySkills: nil
         case .bridgedServer(let familyID, _, _), .foundOnDisk(let familyID, _, _): familyID
         }
     }
@@ -78,6 +84,7 @@ struct Skill: Identifiable, Hashable, Sendable {
     var originName: String? {
         switch origin {
         case .builtIn: nil
+        case .mySkills: Self.mySkillsOriginName
         case .bridgedServer(_, let serverName, _): "\(serverName) MCP server"
         case .foundOnDisk(_, let source, _): source.originName
         }
@@ -88,6 +95,7 @@ struct Skill: Identifiable, Hashable, Sendable {
     var uriAuthority: String? {
         switch origin {
         case .builtIn: nil
+        case .mySkills: Self.mySkillsAuthority
         case .bridgedServer(_, let serverName, _): Self.slug(serverName)
         case .foundOnDisk(_, let source, _): source.slug
         }
@@ -122,6 +130,51 @@ struct Skill: Identifiable, Hashable, Sendable {
 
     /// The `omission` of a skill whose family has no shared tool.
     static let noSharedToolsOmission = "None of its tools are shared."
+
+    /// The first segment of an owner skill's served address, and the origin
+    /// a connected app may show for it (SPEC D90).
+    static let mySkillsAuthority = "my-skills"
+    static let mySkillsOriginName = "My Skills on the Mac"
+
+    /// The sharing key of the owner skill in `folder` (SPEC D90): its real
+    /// folder, so a rename that MacRemote makes carries the choice over.
+    static func mySkillsID(folder: String) -> String {
+        mySkillsIDPrefix + folder
+    }
+
+    static let mySkillsIDPrefix = "mine:"
+
+    /// The owner's real folder for a skill in My Skills; nil for any other.
+    var mySkillsFolder: String? {
+        if case .mySkills(let folder) = origin { return folder }
+        return nil
+    }
+
+    /// The skill's real folder on this Mac: the owner's and found skills.
+    var folderOnDisk: String? {
+        switch origin {
+        case .mySkills(let folder), .foundOnDisk(_, _, let folder): folder
+        case .builtIn, .bridgedServer: nil
+        }
+    }
+
+    /// When the skill last changed on disk: the newest modification time of
+    /// its SKILL.md and the Markdown files in its `references` folder. Reads
+    /// the disk each call; nil when it has no folder here or none of them
+    /// can be read.
+    func lastModified() -> Date? {
+        guard let folder = folderOnDisk else { return nil }
+        let paths = [Self.skillFileName] + FoundSkillScanner.referenceFileNames(in: folder).map { "references/" + $0 }
+        return paths.compactMap { path -> Date? in
+            var info = stat()
+            guard stat(folder + "/" + path, &info) == 0 else { return nil }
+            let time = info.st_mtimespec
+            return Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
+        }.max()
+    }
+
+    /// The most characters a description may have (Agent Skills).
+    static let maximumDescriptionCharacters = 1_024
 
     // MARK: Checks
 
@@ -180,7 +233,8 @@ struct Skill: Identifiable, Hashable, Sendable {
 
     /// The fixed order the server lists shared skills in, and so the order
     /// that decides which of two same-name skills keeps its name: built in
-    /// first, then bridged servers by name, then skills found on this Mac.
+    /// first, then the owner's My Skills (SPEC D90), then bridged servers by
+    /// name, then skills found on this Mac.
     static func servingOrder(_ lhs: Skill, _ rhs: Skill) -> Bool {
         lhs.orderKey.lexicographicallyPrecedes(rhs.orderKey)
     }
@@ -189,10 +243,12 @@ struct Skill: Identifiable, Hashable, Sendable {
         switch origin {
         case .builtIn:
             ["0", name]
+        case .mySkills(let folder):
+            ["1", name, folder]
         case .bridgedServer(let familyID, let serverName, let uri):
-            ["1", serverName.lowercased(), familyID, name, uri]
+            ["2", serverName.lowercased(), familyID, name, uri]
         case .foundOnDisk(_, let source, let folder):
-            ["2", source.id, name, folder]
+            ["3", source.id, name, folder]
         }
     }
 

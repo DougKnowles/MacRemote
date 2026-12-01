@@ -17,6 +17,16 @@ struct FoundSkill: Hashable, Sendable {
     let refusal: String?
 }
 
+/// One skill folder as `FoundSkillScanner.readSkillFolder` read it.
+struct SkillFolderContents: Hashable, Sendable {
+    /// Its frontmatter `name`, or the folder's name when the header is unreadable.
+    let name: String
+    let frontmatter: [String: JSONValue]
+    /// `SKILL.md` first, then the Markdown files in `references/`. Empty when refused.
+    let files: [Skill.File]
+    let refusal: String?
+}
+
 /// Finds skills already on this Mac for the tool families MacRemote has
 /// (SPEC D84), so a skill written for a CLI or MCP server the owner uses can
 /// travel with that tool's MacRemote tools.
@@ -121,17 +131,30 @@ struct FoundSkillScanner: Sendable {
     /// Reads a matching skill's files and header. A skill that fails a check
     /// is kept with a reason and no files, so the owner sees why.
     private static func read(folder: String, entry: String, familyID: String, source: FoundSkillSource) -> FoundSkill {
+        let contents = readSkillFolder(folder, entry: entry)
+        return FoundSkill(
+            familyID: familyID,
+            source: source,
+            folder: folder,
+            name: contents.name,
+            frontmatter: contents.frontmatter,
+            files: contents.files,
+            refusal: contents.refusal
+        )
+    }
+
+    /// What one skill folder holds, read by the rules every skill on this
+    /// Mac follows, found (D84) or the owner's own (D90): only `SKILL.md`
+    /// and the Markdown files directly in `references/`, each opened without
+    /// following a link, within Claude's limits, as UTF-8 text, with a header
+    /// the exact reader (`SkillFrontmatter`) accepts, a valid name, and a
+    /// description of 1 to 1,024 characters. A folder that fails a check
+    /// keeps a reason and no files. `entry` is the folder's own name, shown
+    /// until the header gives a better one.
+    static func readSkillFolder(_ folder: String, entry: String) -> SkillFolderContents {
         var displayName = entry
-        func refused(_ reason: String) -> FoundSkill {
-            FoundSkill(
-                familyID: familyID,
-                source: source,
-                folder: folder,
-                name: displayName,
-                frontmatter: [:],
-                files: [],
-                refusal: reason
-            )
+        func refused(_ reason: String) -> SkillFolderContents {
+            SkillFolderContents(name: displayName, frontmatter: [:], files: [], refusal: reason)
         }
         // One byte past the limit, so a file that grew after `fstat` is still caught.
         let limit = Skill.maximumFileBytes + 1
@@ -179,13 +202,11 @@ struct FoundSkillScanner: Sendable {
             return refused("Its header has no valid skill name.")
         }
         displayName = name
-        guard let description = header.description, (1...1024).contains(description.count) else {
+        guard let description = header.description,
+              (1...Skill.maximumDescriptionCharacters).contains(description.count) else {
             return refused("Its header needs a description of 1 to 1,024 characters.")
         }
-        return FoundSkill(
-            familyID: familyID,
-            source: source,
-            folder: folder,
+        return SkillFolderContents(
             name: name,
             frontmatter: header.fields,
             files: [Skill.File(path: Skill.skillFileName, data: main.data, mediaType: "text/markdown")] + references,
@@ -198,7 +219,7 @@ struct FoundSkillScanner: Sendable {
     /// that is not a folder. The caller refuses the skill when one of them
     /// can't be read, so a skill is never served without a reference it
     /// has. A linked `references` folder is passed over.
-    private static func referenceFileNames(in folder: String) -> [String] {
+    static func referenceFileNames(in folder: String) -> [String] {
         var info = stat()
         let references = folder + "/references"
         guard lstat(references, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return [] }
@@ -211,7 +232,7 @@ struct FoundSkillScanner: Sendable {
     /// The characters a file name keeps in a served `skill://` address; any
     /// other is percent-encoded, so `Search Options.md` is served as
     /// `Search%20Options.md` and `resources/read` matches it exactly.
-    private static let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+    static let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
 
     /// The `name` the exact header reader (`SkillFrontmatter`) reads from the
     /// start of a SKILL.md, or nil when there is none or the header is outside
@@ -227,14 +248,14 @@ struct FoundSkillScanner: Sendable {
     // MARK: File system
 
     /// The visible names in a folder, sorted; none when it cannot be listed.
-    private static func entries(in folder: String) -> [String] {
+    static func entries(in folder: String) -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])
             .filter { !$0.hasPrefix(".") }
             .sorted()
     }
 
     /// The real path of a folder, through any link, or nil when it is not one.
-    private static func realDirectory(_ path: String) -> String? {
+    static func realDirectory(_ path: String) -> String? {
         guard let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         let real = String(cString: resolved)
@@ -263,7 +284,7 @@ struct FoundSkillScanner: Sendable {
     /// its size on disk and what was read. The last path component is opened
     /// without following a link, and a pipe or device is refused, so a read
     /// can neither leave the folder nor block.
-    private static func readRegularFile(_ path: String, limit: Int) -> (data: Data, size: Int)? {
+    static func readRegularFile(_ path: String, limit: Int) -> (data: Data, size: Int)? {
         let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)

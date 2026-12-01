@@ -108,8 +108,8 @@ public issues with secrets, tunnel URLs, OAuth tokens, or local command output.
   sign-in page and the Mac's approval card both show the same six-digit code
   and the card shows where the sign-in returns to. The owner approves only when
   the codes match. App names are reduced to plain text, pending sign-ins are
-  capped and expire, and a Client Secret app's return address stays bound after
-  its first completed sign-in. See
+  capped per caller and expire, and a Client Secret app's return address stays
+  bound from its first completed sign-in until it is signed out. See
   [Sign-in approval](docs/ARCHITECTURE_SECURITY.md#sign-in-approval).
 - Switching to OAuth Client Secret signs out every app that registered itself
   without a client secret.
@@ -160,7 +160,9 @@ public issues with secrets, tunnel URLs, OAuth tokens, or local command output.
   granted that app Always Allow. So does every Flexible Command, a tool that
   passes any arguments through to its program, even when it is labeled
   Read-only. A Flexible Command added from the Library starts Not Shared.
-- An approval shows every argument in full, including standard input. No
+- An approval shows every argument in full, including standard input, with
+  invisible and blank characters written out and a line that says when the
+  list holds more than is in view. No
   surface approves without showing them: notification banners offer Deny only,
   and the Requests menu acts only on the request the Approval window is showing.
   A call is validated before the owner is asked. See
@@ -199,9 +201,20 @@ public issues with secrets, tunnel URLs, OAuth tokens, or local command output.
   login, are never reachable, even inside an allowed folder. Both tests compare
   where a path really is on disk, not how it is spelled. Reading needs no
   approval, so allowing a folder lets a connected app read everything in it.
-  A process tool that runs without asking (a Read-only Fixed Command) gets the
-  same limit: an absolute path argument must be reachable, and a `..`
-  component is refused.
+  A tool that runs without asking gets the same limit, judged by the shape of
+  each value: a Read-only Fixed Command, and a bridged tool its server marks
+  read-only. A value that names a path (absolute, `~`, `~name` for a user on
+  this Mac, or a `file:` URL) must be reachable and must not be a folder that
+  holds a protected location, which a search would walk into. A `..`
+  component or an environment variable in a path (`$HOME/…`) is refused, and
+  tool processes and stdio MCP servers start in an empty folder, so a relative
+  path names nothing. A process tool also refuses a value that holds a URL
+  or a path behind a protocol name (`://`, `concat:/…`), which many programs
+  fetch or open where a file is expected. A server that builds a path itself,
+  or an HTTP MCP server reading a relative path in its own folder, is not
+  seen by this check. A jq tool that runs
+  without asking refuses filters that load modules (`import`, `include`,
+  `modulemeta`), because they read files by name.
   See [Native File Transfer](docs/ARCHITECTURE_SECURITY.md#native-file-transfer).
 - File download tools return a short-lived capability token, not file bytes.
   So do results too large to return inline: a command's complete output, and
@@ -264,8 +277,9 @@ tools. Mitigations:
   stranger cannot lock every app out of sign-in. At most 96 connections are
   open at once, and a client has 30 seconds to send a complete request. See
   [Local MCP Server](docs/ARCHITECTURE_SECURITY.md#local-mcp-server).
-- **Bounded waiting.** One app can have 4 tool calls and 2 sign-ins waiting for
-  the owner; all apps together can have 16 of each. A tool call waits 90
+- **Bounded waiting.** One app can have 4 tool calls waiting for the owner.
+  One caller on the public link can have 4 sign-ins waiting, 2 for any one
+  app. All together, 16 of each can wait. A tool call waits 90
   seconds and a sign-in 5 minutes. A call whose app disconnects is withdrawn.
 - **Bounded concurrency.** A global limiter caps how many tool executions run at
   once (acquired after the approval gate, so approval waits don't count). When

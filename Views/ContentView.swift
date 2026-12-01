@@ -16,6 +16,8 @@ struct ContentView: View {
                 ConnectionView()
             case .tools:
                 ToolsView()
+            case .skills:
+                SkillsView()
             case .apps:
                 AppsView()
             case .requests:

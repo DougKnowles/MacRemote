@@ -73,8 +73,13 @@ final class OAuthCoordinator: @unchecked Sendable {
 
     static let maxRegisteredClients = 64
     static let maxPendingAuthorizations = 16
-    /// One app has no reason to hold several sign-ins open at once.
+    /// One app has no reason to hold several sign-ins open at once. Counted
+    /// per caller, so a stranger who borrows an app's published client ID
+    /// can't hold that app's place for the owner.
     static let maxPendingAuthorizationsPerClient = 2
+    /// One caller on the public link (`beginAuthorization`'s `caller`) gets
+    /// this share of the queue, so a single stranger can't fill it.
+    static let maxPendingAuthorizationsPerCaller = 4
     /// How long a sign-in request waits for the owner.
     static let pendingAuthorizationLifetime: TimeInterval = 300
     static let maxStoredAuthorizations = 64
@@ -205,6 +210,8 @@ final class OAuthCoordinator: @unchecked Sendable {
     private struct PendingAuthorization {
         let id: UUID
         let clientID: String
+        /// Who asked on the public link; nil on this Mac.
+        let caller: String?
         let clientTrustID: String
         let clientName: String
         let redirectURI: String
@@ -436,45 +443,7 @@ final class OAuthCoordinator: @unchecked Sendable {
         )
 
         let registeredClient: Client = try lock.withLock {
-            if clients.count >= Self.maxRegisteredClients {
-                let now = Date()
-                // Precedence is deliberate: an active approval request, a
-                // retained approved record, or a live token protects the registration.
-                // Denied and expired never-approved attempts do not, otherwise
-                // an unauthenticated caller could pin all 64 slots forever.
-                expirePendingAuthorizations(now: now)
-                let protectedClientIDs = Set(authorizations.values.compactMap { authorization in
-                    switch authorization.status {
-                    case .pending, .approved:
-                        authorization.clientID
-                    case .denied, .expired:
-                        nil
-                    }
-                })
-                let liveTokenClientIDs = Set(
-                    accessTokensByHash.values.filter { $0.expiresAt > now }.map(\.clientID)
-                        + refreshTokensByHash.values.filter { $0.expiresAt > now }.map(\.clientID)
-                )
-                let evictedClient = clients.values
-                    .filter {
-                        !protectedClientIDs.contains($0.id)
-                            && !liveTokenClientIDs.contains($0.id)
-                    }
-                    .min { $0.createdAt < $1.createdAt }
-                if let evictedClient {
-                    clients.removeValue(forKey: evictedClient.id)
-                    authorizations = authorizations.filter { $0.value.clientID != evictedClient.id }
-                    // Only an approved client is on disk, so only its
-                    // eviction changes the saved file.
-                    if approvedClientIDs.remove(evictedClient.id) != nil {
-                        try? persistGrantSnapshotLocked()
-                    }
-                }
-            }
-
-            guard clients.count < Self.maxRegisteredClients else {
-                throw OAuthError.invalidRequest("Too many registered OAuth clients. Revoke grants and try again.")
-            }
+            try requireRoomForClientLocked()
             // Kept in memory only until the owner approves its sign-in.
             clients[clientID] = client
             return client
@@ -504,6 +473,51 @@ final class OAuthCoordinator: @unchecked Sendable {
         return response
     }
 
+    /// Makes room for one more client record, or throws. At the cap, the
+    /// oldest record nothing protects is dropped. Precedence is deliberate:
+    /// an active approval request, a retained approved record, or a live token
+    /// protects a client. Denied and expired never-approved attempts do not,
+    /// otherwise an unauthenticated caller could pin all 64 slots forever.
+    /// Every way a record is made comes through here, so registrations from
+    /// strangers can't lock out a returning app or one MacRemote knows by its
+    /// published client ID.
+    private func requireRoomForClientLocked() throws {
+        if clients.count >= Self.maxRegisteredClients {
+            let now = Date()
+            expirePendingAuthorizations(now: now)
+            let protectedClientIDs = Set(authorizations.values.compactMap { authorization in
+                switch authorization.status {
+                case .pending, .approved:
+                    authorization.clientID
+                case .denied, .expired:
+                    nil
+                }
+            })
+            let liveTokenClientIDs = Set(
+                accessTokensByHash.values.filter { $0.expiresAt > now }.map(\.clientID)
+                    + refreshTokensByHash.values.filter { $0.expiresAt > now }.map(\.clientID)
+            )
+            let evictedClient = clients.values
+                .filter {
+                    !protectedClientIDs.contains($0.id)
+                        && !liveTokenClientIDs.contains($0.id)
+                }
+                .min { $0.createdAt < $1.createdAt }
+            if let evictedClient {
+                clients.removeValue(forKey: evictedClient.id)
+                authorizations = authorizations.filter { $0.value.clientID != evictedClient.id }
+                // Only an approved client is on disk, so only its
+                // eviction changes the saved file.
+                if approvedClientIDs.remove(evictedClient.id) != nil {
+                    try? persistGrantSnapshotLocked()
+                }
+            }
+        }
+        guard clients.count < Self.maxRegisteredClients else {
+            throw OAuthError.invalidRequest("Too many registered OAuth clients. Revoke grants and try again.")
+        }
+    }
+
     private func tokenEndpointAuthMethodName(_ method: ClientAuthenticationMethod) -> String {
         switch method {
         case .none: "none"
@@ -512,7 +526,15 @@ final class OAuthCoordinator: @unchecked Sendable {
         }
     }
 
-    func beginAuthorization(queryItems: [String: String], issuer: String, resource: String) throws -> UUID {
+    /// `caller` names who asked through the public link (the address
+    /// Cloudflare saw, `LocalMCPServer.publicCaller`), or nil for a request
+    /// made on this Mac. It only shares out the pending-request limits.
+    func beginAuthorization(
+        queryItems: [String: String],
+        issuer: String,
+        resource: String,
+        caller: String? = nil
+    ) throws -> UUID {
         guard queryItems["response_type"] == "code" else {
             throw OAuthError.invalidRequest("Only authorization code flow is supported.")
         }
@@ -543,7 +565,7 @@ final class OAuthCoordinator: @unchecked Sendable {
             // Finished requests are history only; keeping few of them leaves
             // room for every pending one under the total cap.
             pruneResolvedAuthorizations(keeping: Self.maxStoredAuthorizations - Self.maxPendingAuthorizations)
-            try requirePendingCapacityLocked(clientID: clientID)
+            try requirePendingCapacityLocked(clientID: clientID, caller: caller)
             let client = try clientForAuthorizationLocked(
                 clientID: clientID,
                 redirectURI: redirectURI,
@@ -553,6 +575,7 @@ final class OAuthCoordinator: @unchecked Sendable {
             authorizations[id] = PendingAuthorization(
                 id: id,
                 clientID: clientID,
+                caller: caller,
                 clientTrustID: client.trustID,
                 clientName: client.name,
                 redirectURI: redirectURI,
@@ -600,10 +623,17 @@ final class OAuthCoordinator: @unchecked Sendable {
         clients.removeValue(forKey: clientID)
     }
 
-    private func requirePendingCapacityLocked(clientID: String) throws {
+    /// Anyone who can reach the public link can ask to sign in, and each
+    /// request waits for the owner. A caller on the public link gets a share
+    /// of the queue, and the per-app limit counts one caller's requests only.
+    /// Requests made on this Mac (no caller) have no share of their own; the
+    /// per-app limit counts them together.
+    private func requirePendingCapacityLocked(clientID: String, caller: String?) throws {
         let pending = authorizations.values.filter { $0.status == .pending }
+        let fromCaller = pending.filter { $0.caller == caller }
         guard pending.count < Self.maxPendingAuthorizations,
-              pending.count(where: { $0.clientID == clientID }) < Self.maxPendingAuthorizationsPerClient else {
+              fromCaller.count(where: { $0.clientID == clientID }) < Self.maxPendingAuthorizationsPerClient,
+              caller == nil || fromCaller.count < Self.maxPendingAuthorizationsPerCaller else {
             throw OAuthError.invalidRequest("Too many pending authorization requests. Approve, deny, or wait for expiration.")
         }
     }
@@ -1346,9 +1376,7 @@ final class OAuthCoordinator: @unchecked Sendable {
         guard !requestedScopes.isEmpty else {
             throw OAuthError.invalidScope("Unsupported scope.")
         }
-        guard clients.count < Self.maxRegisteredClients else {
-            throw OAuthError.invalidRequest("Too many registered OAuth clients. Revoke grants and try again.")
-        }
+        try requireRoomForClientLocked()
 
         let sanitizedName = sanitizeClientName(clientName)
         let client = Client(
@@ -1388,9 +1416,7 @@ final class OAuthCoordinator: @unchecked Sendable {
         guard !requestedScopes.isEmpty else {
             throw OAuthError.invalidScope("Unsupported scope.")
         }
-        guard clients.count < Self.maxRegisteredClients else {
-            throw OAuthError.invalidRequest("Too many registered OAuth clients. Revoke grants and try again.")
-        }
+        try requireRoomForClientLocked()
         let client = Client(
             id: published.clientID,
             trustID: Self.publishedClientTrustID(clientID: published.clientID),
@@ -1427,9 +1453,7 @@ final class OAuthCoordinator: @unchecked Sendable {
         guard !requestedScopes.isEmpty else {
             throw OAuthError.invalidScope("Unsupported scope.")
         }
-        guard clients.count < Self.maxRegisteredClients else {
-            throw OAuthError.invalidRequest("Too many registered OAuth clients. Revoke grants and try again.")
-        }
+        try requireRoomForClientLocked()
         let sanitizedName = sanitizeClientName(clientName)
         let trustID = Self.dynamicClientTrustID(clientID: clientID)
 

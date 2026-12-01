@@ -63,7 +63,9 @@ struct MCPUpstreamOAuthTests {
         #expect(authorizeQuery["code_challenge"] == expectedChallenge)
     }
 
-    @Test func rejectsAReplyWhoseStateDoesNotMatch() async throws {
+    /// A reply with another `state` is ignored: no code is redeemed, and the
+    /// sign-in keeps waiting for the real reply until it times out.
+    @Test func ignoresAReplyWhoseStateDoesNotMatch() async throws {
         let session = OAuthMock.session()
         OAuthMock.install(responder: Self.signInResponder())
         let store = MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore())
@@ -71,10 +73,10 @@ struct MCPUpstreamOAuthTests {
             urlSession: session,
             store: store,
             openURL: { url in await Self.answerAuthorize(url, state: "not-the-state") },
-            signInTimeout: 10
+            signInTimeout: 1
         )
 
-        await #expect(throws: MCPUpstreamOAuthError.stateMismatch) {
+        await #expect(throws: MCPUpstreamOAuthError.timedOut(serverName: "Mock")) {
             try await client.signIn(serverURL: Self.serverURL, serverName: "Mock")
         }
         #expect(store.credential(for: Self.serverURL) == nil)
@@ -452,6 +454,19 @@ struct MCPUpstreamOAuthTests {
     @Test func storeAccountsIgnoreCaseTrailingSlashAndQuery() {
         #expect(MCPUpstreamOAuthStore.account(for: "HTTP://127.0.0.1:39725/mcp/") == "http://127.0.0.1:39725/mcp")
         #expect(MCPUpstreamOAuthStore.account(for: "https://Example.com/MCP?x=1#f") == "https://example.com/MCP")
+    }
+
+    /// Any process on this Mac can reach the listener. A callback with
+    /// another `state` must not end the sign-in the owner is finishing.
+    @Test func theReplyListenerWaitsPastACallbackWithAnotherState() async throws {
+        let listener = try MCPUpstreamOAuthRedirectListener(serverName: "Paste", expectedState: "right")
+        defer { listener.cancel() }
+        let base = "http://127.0.0.1:\(listener.port)/callback"
+        _ = try await URLSession.shared.data(from: try #require(URL(string: "\(base)?code=forged&state=wrong")))
+        _ = try await URLSession.shared.data(from: try #require(URL(string: "\(base)?code=real&state=right")))
+
+        let reply = try await listener.awaitReply(timeout: 5)
+        #expect(reply.code == "real")
     }
 
     @Test func theReplyListenerAcceptsOnlyTheCallbackPath() {

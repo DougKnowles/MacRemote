@@ -18,6 +18,14 @@ struct FileTransferPathPolicy: Sendable {
     enum PathError: Error, Equatable {
         case invalidPath
         case pathDenied
+        /// A protected location, or a path inside one.
+        case protectedLocation
+        /// A folder that holds a protected location, so a program that walks
+        /// it would read inside one.
+        case holdsProtectedFolder
+        /// A URL, or a path behind a protocol name (`concat:/…`), which many
+        /// programs fetch or open where a file is expected.
+        case urlOrProtocol
     }
 
     static let allowedFoldersDefaultsKey = "MacRemote.fileTransfer.allowedFolders"
@@ -134,16 +142,101 @@ struct FileTransferPathPolicy: Sendable {
     /// "read-only" command would read any file on the Mac unasked.
     ///
     /// The app cannot know which values a program treats as paths, so the rule
-    /// is by shape: an absolute path must be reachable, and a value with a
-    /// `..` component is refused because it could climb out of the empty
-    /// folder these tools run in. Any other value names nothing outside it.
-    func requireReachable(pathLikeValue value: String) throws {
-        if value.split(separator: "/", omittingEmptySubsequences: false).contains("..") {
+    /// is by shape. A value that names a path (`pathsNamed(by:)`) must be
+    /// reachable and must not hold a protected location: a search or listing
+    /// of that folder would read inside it. A value with a `..` component is
+    /// refused because it could climb out of the empty folder these tools run
+    /// in. So is a path with an environment variable in it (`$HOME/…`,
+    /// `/Users/${USER}/…`): a program or server may expand it, and what it
+    /// would become can't be known here. Any other value names nothing
+    /// outside the empty folder.
+    ///
+    /// With `refusingURLs`, for a program run from its command line, a value
+    /// that is no path but holds `:/` is refused too: `http://…`, or a path
+    /// behind a protocol name such as ffmpeg's `concat:/a|/b`. Many programs
+    /// fetch or open those where a file is expected, and nothing about them
+    /// can be checked.
+    func requireReachable(pathLikeValue value: String, refusingURLs: Bool = false) throws {
+        if Self.climbs(value) {
             throw PathError.invalidPath
         }
-        if value.hasPrefix("/") {
-            _ = try resolveUserPath(value)
+        // `$NAME` or any `${…}` form, `${NAME:-default}` included.
+        let variable = #"\$(\{|[A-Za-z_])"#
+        if value.range(of: #"^\$(\{|[A-Za-z_][A-Za-z0-9_]*(/|$))"#, options: .regularExpression) != nil {
+            throw PathError.invalidPath
         }
+        // A relative file URL names nothing, unless it climbs once decoded.
+        if value.lowercased().hasPrefix("file:"), Self.climbs(Self.decoded(String(value.dropFirst("file:".count)))) {
+            throw PathError.invalidPath
+        }
+        let paths = pathsNamed(by: value)
+        if paths.isEmpty, refusingURLs, value.contains(":/") {
+            throw PathError.urlOrProtocol
+        }
+        for path in paths {
+            if path.range(of: variable, options: .regularExpression) != nil {
+                throw PathError.invalidPath
+            }
+            let resolved: String
+            do {
+                resolved = try resolveUserPath(path)
+            } catch PathError.pathDenied where isProtected(path: path) {
+                throw PathError.protectedLocation
+            }
+            if containsProtectedFolder(resolved) {
+                throw PathError.holdsProtectedFolder
+            }
+        }
+    }
+
+    private static func climbs(_ value: String) -> Bool {
+        value.split(separator: "/", omittingEmptySubsequences: false).contains("..")
+    }
+
+    /// Percent-decoded until nothing changes, so a doubly encoded slash is
+    /// read as the most lenient program would read it.
+    private static func decoded(_ value: String) -> String {
+        var current = value
+        for _ in 0..<4 {
+            guard let next = current.removingPercentEncoding, next != current else { break }
+            current = next
+        }
+        return current
+    }
+
+    /// The absolute paths a value names by its shape; none when it names no
+    /// path. Programs and servers spell paths several ways, and some expand
+    /// them themselves: an absolute path, `~` or `~/…` (this home), `~name`
+    /// or `~name/…` for a user on this Mac, and a `file:` URL.
+    ///
+    /// A `file:` URL can be read two ways, and both are returned. By the
+    /// standard, `file://Users/name/x` has the host "Users" and the path
+    /// `/name/x`, and an encoded slash (`%2F`) is a slash, which is how curl
+    /// and Python read it. ffmpeg drops `file:` and opens what is left,
+    /// `//Users/name/x`.
+    func pathsNamed(by value: String) -> [String] {
+        if value.hasPrefix("/") {
+            return [value]
+        }
+        if value.hasPrefix("~") {
+            let afterTilde = value.dropFirst()
+            let name = afterTilde.prefix { $0 != "/" }
+            let rest = afterTilde.dropFirst(name.count)
+            if name.isEmpty {
+                return [homeDirectory + rest]
+            }
+            return NSHomeDirectoryForUser(String(name)).map { [$0 + rest] } ?? []
+        }
+        guard value.lowercased().hasPrefix("file:") else { return [] }
+        var paths = [String]()
+        if let path = URLComponents(string: value).map({ Self.decoded($0.percentEncodedPath) }), path.hasPrefix("/") {
+            paths.append(path)
+        }
+        let afterScheme = value.dropFirst("file:".count)
+        if afterScheme.hasPrefix("/") {
+            paths.append("/" + afterScheme.drop { $0 == "/" })
+        }
+        return paths
     }
 
     /// True when `path` is a protected location or inside one. Directory
@@ -189,7 +282,9 @@ struct FileTransferPathPolicy: Sendable {
 
     private func canonicalize(_ rawPath: String) throws -> CanonicalPath {
         let expanded = expandTilde(in: rawPath)
-        guard expanded.hasPrefix("/"), !expanded.utf8.contains(0) else {
+        // No real path is this long, and resolving one component at a time
+        // takes seconds for a value of thousands of components.
+        guard expanded.hasPrefix("/"), !expanded.utf8.contains(0), expanded.utf8.count <= 4096 else {
             throw PathError.invalidPath
         }
         var components = expanded.split(separator: "/").map(String.init).filter { $0 != "." }

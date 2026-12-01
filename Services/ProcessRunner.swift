@@ -721,12 +721,12 @@ struct ProcessRunner: Sendable {
         }
     }
 
-    /// Where every tool process starts: an empty folder nothing can be written
-    /// to. A relative path an app supplies then names nothing, where the app's
-    /// own starting folder is the root of the disk and "Users/…" would name
-    /// any file on it. Returns nil if it cannot be created; the process then
-    /// starts where the app did, as before.
-    private static func emptyWorkingDirectory() -> URL? {
+    /// Where every tool process and every stdio MCP server starts: an empty
+    /// folder nothing can be written to. A relative path an app supplies then
+    /// names nothing, where the app's own starting folder is the root of the
+    /// disk and "Users/…" would name any file on it. Returns nil if it cannot
+    /// be created; the process then starts where the app did, as before.
+    static func emptyWorkingDirectory() -> URL? {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("MacRemoteEmptyWorkingDirectory", isDirectory: true)
         // Creating is safe to repeat and to race, and the system may clear the

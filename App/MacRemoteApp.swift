@@ -107,13 +107,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Warm upstream MCP processes never outlive the app.
         MCPStdioSessionPool.shared.drain()
-        guard appModel.shouldConfirmQuit else { return .terminateNow }
-        // A logout, restart, or shutdown never waits on the dialog (D80): on
+        // A logout, restart, or shutdown never waits on a dialog (D80): on
         // a Mac nobody is watching, it would hold the restart until someone
         // answered. `applicationWillTerminate` still stops sharing.
         if QuitReason.isSessionEnding(NSAppleEventManager.shared().currentAppleEvent) {
             return .terminateNow
         }
+        // Unsaved skill edits (SPEC D90) live only in memory. Edits to a
+        // skill that left My Skills can't be saved, and the question says so.
+        let unsaved = appModel.unsavedSkillEditors.count
+        if unsaved > 0 {
+            let stranded = appModel.strandedSkillEditors.count
+            let alert = NSAlert()
+            alert.messageText = "Save your skill changes before quitting?"
+            alert.informativeText = "Changes to \(counted(unsaved, "skill")) are lost if you don't save them."
+                + (stranded == 0 ? "" : " \(stranded == unsaved ? (stranded == 1 ? "That skill" : "Those skills") : "\(stranded) of them") left My Skills while you were editing, so \(stranded == 1 ? "its" : "their") changes can't be saved.")
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Don't Save")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                guard appModel.saveAllSkillEditors() else {
+                    appModel.selection = .skills
+                    return .terminateCancel
+                }
+            case .alertSecondButtonReturn:
+                return .terminateCancel
+            default:
+                break
+            }
+        }
+        guard appModel.shouldConfirmQuit else { return .terminateNow }
 
         let alert = NSAlert()
         alert.messageText = "Stop sharing and quit?"
@@ -242,6 +266,13 @@ struct MacRemoteCommands: Commands {
                 appModel.requestScanForCommandLineTools()
             }
             .keyboardShortcut("l", modifiers: [.command, .option])
+
+            Divider()
+
+            Button("New Skill…") {
+                appModel.requestNewSkill()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option])
         }
 
         CommandGroup(after: .textEditing) {
