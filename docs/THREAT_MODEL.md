@@ -426,10 +426,12 @@ configuration writes, raw requests, and private-key inputs. There is still no
 shell.
 
 A complete first-party provider refresh is authoritative for that stable-ID
-prefix. It refreshes retained definitions, adds missing current definitions, and
-retires obsolete provider-owned IDs. It may also adopt exactly one saved
-scanner-provenance tool when exactly one current preset has the same execution
-signature and no stable catalog row exists. Adoption is a security-boundary
+prefix. It refreshes retained definitions and retires obsolete provider-owned
+IDs. It never adds a missing definition (DESIGN-SPEC D91); only the owner's Add
+in the Library does, so an update cannot share a tool the owner never picked.
+It may also adopt exactly one saved scanner-provenance tool when exactly one
+current preset has the same execution signature and no stable catalog row
+exists. Adoption is a security-boundary
 change: the scanned ID is replaced by the stable semantic ID with a fresh
 permission epoch, grants for both identities are cleared, and the sharing state
 transfers to the new identity. A hand-authored tool,

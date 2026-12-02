@@ -125,10 +125,16 @@ final class ClientToolPermissionStore: @unchecked Sendable {
 
     @discardableResult
     func removeToolIDFromAllClients(_ toolID: String) -> [String: Set<String>] {
+        removeToolIDsFromAllClients([toolID])
+    }
+
+    /// Clears every app's Always Allow grants for these tools with one save.
+    @discardableResult
+    func removeToolIDsFromAllClients(_ toolIDs: Set<String>) -> [String: Set<String>] {
         lock.withLock {
             for trustID in Array(grantsByClientTrustID.keys) {
                 let remaining = Set((grantsByClientTrustID[trustID] ?? []).filter {
-                    $0.toolID != toolID
+                    !toolIDs.contains($0.toolID)
                 })
                 if remaining.isEmpty {
                     grantsByClientTrustID.removeValue(forKey: trustID)

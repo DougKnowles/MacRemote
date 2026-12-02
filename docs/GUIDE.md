@@ -341,6 +341,15 @@ changes in the saved tools file (`tools.json`) outside the app, it starts Not
 Shared and Activity says so. If MacRemote's preferences are missing, every
 saved tool starts Not Shared.
 
+To change several tools at once, Command-click or Shift-click them in **Tools**,
+or press Command-A to select them all. Right-click the selection to share, stop
+sharing, or remove them, or press Delete to remove them. MacRemote asks once
+before it removes them, and built-in tools stay. Only the selected tools you
+can see in the list change: one hidden by a filter, a search, or a collapsed
+section stays as it is. A section's **Share** menu has **Share All** and
+**Share None** for the whole section. Either way, the change is one step with
+one Activity line, and a tool that can't be shared says why on its row.
+
 Tools can be added while the local server is running. Connected apps may need
 to refresh their tool list.
 
@@ -690,9 +699,11 @@ and who signs it now. **Trust New Publisher** accepts the change: Always Allow
 no longer applies to the tool, and you turn sharing back on yourself.
 
 The Library and Tools views split catalog tools into **Federico Viticci** and
-**Everything Else**. **Update from Catalog** refreshes catalog tools you already
-added and adds missing ones. A tool whose command or permissions changed asks
-for approval again. Your own tools are not overwritten.
+**Everything Else**. **Update from Catalog** updates catalog tools you already
+added. It never adds a tool, and it is off when there is nothing to update. To
+add more tools from an app or a bundle, use its **Add** or **Install** button in
+the Library. A tool whose command or permissions changed asks for approval
+again. Your own tools are not overwritten.
 
 MacRemote supports six command-line apps made by Federico Viticci: RemCTL,
 NotesCTL, MailCTL, PhotoCTL, MusicCTL, and Apple Frames. Their

@@ -110,6 +110,112 @@ private enum ToolsFilter: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Several selected tools (D92)
+
+/// Several selected tools that the Tools page acts on together: only the
+/// selected tools drawn on the page, in list order. It holds the counts and
+/// every visible string for the bulk verbs, the inspector, and the Remove
+/// confirmation, built from plain values so it can be tested without a view.
+/// A Remove confirmation keeps the value it opened with and removes exactly
+/// its `removableIDs`.
+struct ToolMultiSelection: Equatable {
+    /// One selected tool, as the page shows it.
+    struct Member: Equatable {
+        let id: String
+        /// Only a tool the owner added can be removed (`isUserDefined`).
+        let isRemovable: Bool
+        let isShared: Bool
+    }
+
+    /// The selected tools in view, in list order.
+    let members: [Member]
+
+    var count: Int { members.count }
+    /// The tools Remove takes, in list order. Built-in tools stay.
+    var removableIDs: [String] { members.filter(\.isRemovable).map(\.id) }
+    var builtInCount: Int { members.count(where: { !$0.isRemovable }) }
+    var sharedCount: Int { members.count(where: \.isShared) }
+    var notSharedCount: Int { count - sharedCount }
+
+    /// The inspector's title: "3 tools selected".
+    var title: String { "\(counted(count, "tool")) selected" }
+
+    /// The inspector's second line, when built-in tools are selected too.
+    var builtInNote: String? {
+        builtInCount == 0 ? nil : "\(counted(builtInCount, "built-in tool")) can't be removed."
+    }
+
+    /// Menu and inspector verbs; nil hides a verb with nothing to act on.
+    var shareTitle: String? {
+        notSharedCount == 0 ? nil : "Share \(Self.tools(notSharedCount))"
+    }
+
+    var stopSharingTitle: String? {
+        sharedCount == 0 ? nil : "Stop Sharing \(Self.tools(sharedCount))"
+    }
+
+    var removeTitle: String? {
+        removableIDs.isEmpty ? nil : "Remove \(Self.tools(removableIDs.count))…"
+    }
+
+    /// The Remove confirmation. One removable tool uses the single-tool
+    /// dialog instead, so these always count two or more.
+    var removalTitle: String { "Remove \(counted(removableIDs.count, "tool"))?" }
+
+    var removalMessage: String {
+        let message = "Apps lose access immediately; their Always Allow settings are cleared."
+        switch builtInCount {
+        case 0: return message
+        case 1: return message + " 1 built-in tool you selected stays."
+        default: return message + " \(builtInCount) built-in tools you selected stay."
+        }
+    }
+
+    var removalConfirmTitle: String { "Remove \(Self.tools(removableIDs.count))" }
+
+    /// Title case for buttons and menu items: "1 Tool", "3 Tools".
+    private static func tools(_ count: Int) -> String {
+        count == 1 ? "1 Tool" : "\(count) Tools"
+    }
+
+    /// The selected tools drawn on the page, in list order: the tools of
+    /// every section that is flat or not collapsed. `sections` holds only
+    /// tools that pass the filter and search, so a selected tool that is
+    /// filtered out or folded away is left out. One pass over the page.
+    static func inView<Tool>(
+        selected: Set<String>,
+        sections: [(id: String, isFlat: Bool, tools: [Tool])],
+        collapsedSectionIDs: Set<String>,
+        id: (Tool) -> String
+    ) -> [Tool] {
+        var seen = Set<String>()
+        var result: [Tool] = []
+        for section in sections where section.isFlat || !collapsedSectionIDs.contains(section.id) {
+            for tool in section.tools where selected.contains(id(tool)) && seen.insert(id(tool)).inserted {
+                result.append(tool)
+            }
+        }
+        return result
+    }
+}
+
+/// What the Tools selection acts on (D92): only the selected tools drawn on
+/// the page. One of those is a single tool, and two or more are `several`.
+/// A selected tool out of view is never part of it.
+private enum ToolSelectionTarget {
+    case none
+    case one(ToolDefinition)
+    case several([ToolDefinition])
+
+    var tool: ToolDefinition? {
+        if case .one(let tool) = self { tool } else { nil }
+    }
+
+    var several: [ToolDefinition]? {
+        if case .several(let tools) = self { tools } else { nil }
+    }
+}
+
 // MARK: - List model
 
 private struct ToolsSection: Identifiable {
@@ -162,7 +268,8 @@ struct ToolsView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var selectedToolID: String?
+    /// Standard Mac multi-selection (D92); `selectionTarget` says what it acts on.
+    @State private var selectedToolIDs: Set<String> = []
     @AppStorage("MacRemote.tools.source") private var storedSource = ToolsSource.all.rawValue
     @AppStorage("MacRemote.tools.groupBy.v2") private var groupBy: ToolsGroupBy = .category
     @State private var filter: ToolsFilter = .all
@@ -175,6 +282,8 @@ struct ToolsView: View {
     @State private var isCreatingNewTool = false
     @State private var testingTool: ToolDefinition?
     @State private var toolPendingRemoval: ToolDefinition?
+    /// Several tools to remove, captured when the confirmation opens (D92).
+    @State private var selectionPendingRemoval: ToolMultiSelection?
     @State private var serverPendingRefresh: ServerRefreshRequest?
     @State private var lastImportServerID: String?
     @State private var lastImportServerIdentity: String?
@@ -201,13 +310,17 @@ struct ToolsView: View {
 
         return toolsChrome
             .inspector(isPresented: $appModel.isToolInspectorPresented) {
+                let target = selectionTarget
                 ToolInspector(
-                    tool: selectedTool,
+                    tool: inspectedTool(for: target),
+                    selection: target.several.map(multiSelection(of:)),
                     isCreatingNewTool: $isCreatingNewTool,
-                    onCreated: { newToolID in selectedToolID = newToolID },
+                    onCreated: { newToolID in selectedToolIDs = [newToolID] },
                     onTest: { testingTool = $0 },
                     onDuplicate: { duplicate($0) },
                     onRemove: { toolPendingRemoval = $0 },
+                    onShareSelection: { shareSelection($0) },
+                    onRemoveSelection: { removeSelection() },
                     requestedTab: $inspectorTabRequest
                 )
                 .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
@@ -231,6 +344,16 @@ struct ToolsView: View {
                 Button("Remove Tool", role: .destructive) { performRemoval(of: tool) }
             } message: { _ in
                 Text("Apps lose access immediately; its Always Allow settings are cleared.")
+            }
+            .confirmationDialog(
+                selectionPendingRemoval?.removalTitle ?? "",
+                isPresented: selectionRemovalDialogPresented,
+                titleVisibility: .visible,
+                presenting: selectionPendingRemoval
+            ) { batch in
+                Button(batch.removalConfirmTitle, role: .destructive) { performRemoval(of: batch) }
+            } message: { batch in
+                Text(batch.removalMessage)
             }
             .confirmationDialog(
                 "Refresh “\(serverPendingRefresh?.serverName ?? "")”?",
@@ -306,7 +429,7 @@ struct ToolsView: View {
             get: { effectiveSource },
             set: { newValue in
                 source = newValue
-                selectedToolID = nil
+                selectedToolIDs = []
             }
         )
     }
@@ -596,17 +719,23 @@ struct ToolsView: View {
     }
 
     private func toolsList(_ page: ToolsPageState) -> some View {
-        List(selection: $selectedToolID) {
-            ForEach(sections(page)) { section in
+        let pageSections = sections(page)
+        // Built once for every row's context menu, never per row (D92).
+        let menuSelection = selectedToolIDs.count > 1
+            ? Self.target(of: selectedToolsInView(pageSections)).several.map(multiSelection(of:))
+            : nil
+
+        return List(selection: $selectedToolIDs) {
+            ForEach(pageSections) { section in
                 if section.isFlat {
                     ForEach(section.tools) { tool in
-                        toolRow(for: tool)
+                        toolRow(for: tool, menuSelection: menuSelection)
                             .tag(tool.id)
                     }
                 } else {
                     Section {
                         if !collapsedSectionIDs.contains(section.id) {
-                            sectionRows(for: section)
+                            sectionRows(for: section, menuSelection: menuSelection)
                         }
                     } header: {
                         sectionHeader(for: section)
@@ -624,7 +753,9 @@ struct ToolsView: View {
                 // tools here yet, each with the Library's Add button (D86).
                 Section {
                     ForEach(providersNotAdded) { provider in
+                        // Not a tool: Command-A must not highlight it (D92).
                         FirstPartyProviderRow(provider: provider)
+                            .selectionDisabled()
                     }
                 } header: {
                     HStack(spacing: Space.s2) {
@@ -647,9 +778,7 @@ struct ToolsView: View {
         .environment(\.defaultMinListRowHeight, ListMetrics.toolRowHeight)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .onDeleteCommand {
-            if let tool = selectedTool, tool.isUserDefined {
-                toolPendingRemoval = tool
-            }
+            removeSelection()
         }
         .onKeyPress(phases: .down) { press in
             handleKeyPress(press)
@@ -743,7 +872,7 @@ struct ToolsView: View {
                 rowErrors["catalog"] = appModel.updateUserToolsFromCatalog()
             }
             .disabled(appModel.wholeCatalogUpdateCount == 0)
-            .help("Refresh represented tools, adopt matching scanned tools, add missing definitions, and retire obsolete provider IDs")
+            .help("Update the catalog tools you added to their newest definitions")
 
             Menu {
                 Button("New Tool…") { beginNewTool() }
@@ -1081,18 +1210,21 @@ struct ToolsView: View {
     }
 
     @ViewBuilder
-    private func sectionRows(for section: ToolsSection) -> some View {
+    private func sectionRows(for section: ToolsSection, menuSelection: ToolMultiSelection?) -> some View {
         if let groupError = rowErrors[section.id] {
             ErrorRow(message: groupError)
+                .selectionDisabled()
         }
 
         ForEach(section.tools) { tool in
-            toolRow(for: tool)
+            toolRow(for: tool, menuSelection: menuSelection)
                 .tag(tool.id)
         }
     }
 
-    private func toolRow(for tool: ToolDefinition) -> some View {
+    /// `menuSelection` is set while several tools in view are selected; a
+    /// row in that selection gets the bulk menu, any other row its own.
+    private func toolRow(for tool: ToolDefinition, menuSelection: ToolMultiSelection?) -> some View {
         VStack(alignment: .leading, spacing: Space.s1) {
             ToolRowView(
                 tool: tool,
@@ -1114,20 +1246,40 @@ struct ToolsView: View {
             }
         }
         .contextMenu {
-            Button(appModel.isToolExposed(tool) ? "Stop Sharing" : "Share") { toggleShare(tool) }
-            Button("Test Tool…") { testingTool = tool }
-            if appModel.isCatalogUpdateAvailable(for: tool) {
-                Button("Update from Catalog") {
-                    rowErrors[tool.id] = appModel.updateUserToolFromCatalog(id: tool.id)
+            if let menuSelection, selectedToolIDs.contains(tool.id) {
+                selectionMenu(menuSelection)
+            } else {
+                Button(appModel.isToolExposed(tool) ? "Stop Sharing" : "Share") { toggleShare(tool) }
+                Button("Test Tool…") { testingTool = tool }
+                if appModel.isCatalogUpdateAvailable(for: tool) {
+                    Button("Update from Catalog") {
+                        rowErrors[tool.id] = appModel.updateUserToolFromCatalog(id: tool.id)
+                    }
+                }
+                if !tool.isMCPBridge {
+                    Button("Duplicate") { duplicate(tool) }
+                }
+                if tool.isUserDefined {
+                    Divider()
+                    Button("Remove…", role: .destructive) { toolPendingRemoval = tool }
                 }
             }
-            if !tool.isMCPBridge {
-                Button("Duplicate") { duplicate(tool) }
-            }
-            if tool.isUserDefined {
-                Divider()
-                Button("Remove…", role: .destructive) { toolPendingRemoval = tool }
-            }
+        }
+    }
+
+    /// The menu of a row in a multi-selection (D92). A verb with nothing to
+    /// act on is left out.
+    @ViewBuilder
+    private func selectionMenu(_ selection: ToolMultiSelection) -> some View {
+        if let title = selection.shareTitle {
+            Button(title) { shareSelection(true) }
+        }
+        if let title = selection.stopSharingTitle {
+            Button(title) { shareSelection(false) }
+        }
+        if let title = selection.removeTitle {
+            Divider()
+            Button(title, role: .destructive) { removeSelection() }
         }
     }
 
@@ -1189,7 +1341,7 @@ struct ToolsView: View {
     }
 
     private func openInspector(for tool: ToolDefinition, at tab: ToolInspectorTab) {
-        selectedToolID = tool.id
+        selectedToolIDs = [tool.id]
         inspectorTabRequest = tab
         appModel.isToolInspectorPresented = true
     }
@@ -1368,9 +1520,86 @@ struct ToolsView: View {
 
     // MARK: Actions
 
+    /// The one tool the single-tool keys act on: the only selected tool in
+    /// view. Nil while several are selected in view, or none is.
     private var selectedTool: ToolDefinition? {
-        guard let selectedToolID else { return nil }
-        return appModel.allTools.first { $0.id == selectedToolID }
+        selectionTarget.tool
+    }
+
+    /// What the keys and the bulk verbs act on (D92): only the selected
+    /// tools drawn on the page, whether one id is selected or many. It looks
+    /// at the page once, so call this once per use, never per row.
+    private var selectionTarget: ToolSelectionTarget {
+        guard !selectedToolIDs.isEmpty else { return .none }
+        return Self.target(of: selectedToolsInView(sections(pageState)))
+    }
+
+    /// The tool the inspector shows: the one selected tool in view, or a
+    /// lone selected tool whose row is out of view (a tool just made or
+    /// duplicated under a filter stays open). The keys never act on that one.
+    private func inspectedTool(for target: ToolSelectionTarget) -> ToolDefinition? {
+        if let tool = target.tool { return tool }
+        guard case .none = target, selectedToolIDs.count == 1, let id = selectedToolIDs.first else {
+            return nil
+        }
+        return appModel.allTools.first { $0.id == id }
+    }
+
+    private static func target(of tools: [ToolDefinition]) -> ToolSelectionTarget {
+        switch tools.count {
+        case 0: .none
+        case 1: .one(tools[0])
+        default: .several(tools)
+        }
+    }
+
+    /// The selected tools drawn on the page, in list order
+    /// (`ToolMultiSelection.inView`).
+    private func selectedToolsInView(_ sections: [ToolsSection]) -> [ToolDefinition] {
+        ToolMultiSelection.inView(
+            selected: selectedToolIDs,
+            sections: sections.map { (id: $0.id, isFlat: $0.isFlat, tools: $0.tools) },
+            collapsedSectionIDs: collapsedSectionIDs,
+            id: \.id
+        )
+    }
+
+    private func multiSelection(of tools: [ToolDefinition]) -> ToolMultiSelection {
+        ToolMultiSelection(members: tools.map { tool in
+            ToolMultiSelection.Member(
+                id: tool.id,
+                isRemovable: tool.isUserDefined,
+                isShared: appModel.isToolExposed(tool)
+            )
+        })
+    }
+
+    /// Shares, or stops sharing, the selected tools in view that are not in
+    /// that state yet. Errors show on their rows.
+    private func shareSelection(_ shared: Bool) {
+        guard let tools = selectionTarget.several else { return }
+        setShared(shared, for: tools.filter { appModel.isToolExposed($0) != shared }, errorKey: nil)
+    }
+
+    /// ⌫, the bulk menu, and the inspector's Remove: confirms the tools the
+    /// owner added. One of them gets the single-tool dialog; built-in tools
+    /// stay, and with none to remove nothing opens.
+    private func removeSelection() {
+        switch selectionTarget {
+        case .none:
+            break
+        case .one(let tool):
+            if tool.isUserDefined {
+                toolPendingRemoval = tool
+            }
+        case .several(let tools):
+            let batch = multiSelection(of: tools)
+            if batch.removableIDs.count > 1 {
+                selectionPendingRemoval = batch
+            } else if let tool = tools.first(where: \.isUserDefined) {
+                toolPendingRemoval = tool
+            }
+        }
     }
 
     private func shareBinding(for tool: ToolDefinition) -> Binding<Bool> {
@@ -1386,13 +1615,19 @@ struct ToolsView: View {
         rowErrors[tool.id] = appModel.setToolEnabled(id: tool.id, enabled: !appModel.isToolExposed(tool))
     }
 
-    private func setShared(_ shared: Bool, for tools: [ToolDefinition], errorKey: String) {
-        rowErrors[errorKey] = nil
-        for tool in tools {
-            if let error = appModel.setToolEnabled(id: tool.id, enabled: shared) {
-                rowErrors[tool.id] = error
-            }
+    /// Shares or stops sharing `tools` in one model pass (issue #14); a tool
+    /// that can't change shows why on its row. `errorKey` names a group's
+    /// error line to clear first; a selection has none.
+    private func setShared(_ shared: Bool, for tools: [ToolDefinition], errorKey: String?) {
+        let failures = appModel.setToolsEnabled(ids: tools.map(\.id), enabled: shared)
+        var errors = rowErrors
+        if let errorKey {
+            errors[errorKey] = nil
         }
+        for tool in tools {
+            errors[tool.id] = failures[tool.id]
+        }
+        rowErrors = errors
     }
 
     private func duplicate(_ tool: ToolDefinition) {
@@ -1405,15 +1640,31 @@ struct ToolsView: View {
         if let error = appModel.addUserTool(from: draft) {
             rowErrors[tool.id] = error
         } else if let newTool = appModel.tools.last(where: \.isUserDefined) {
-            selectedToolID = newTool.id
+            selectedToolIDs = [newTool.id]
             appModel.isToolInspectorPresented = true
         }
     }
 
     private func performRemoval(of tool: ToolDefinition) {
         rowErrors[tool.id] = appModel.deleteUserTool(id: tool.id)
-        if rowErrors[tool.id] == nil, selectedToolID == tool.id {
-            selectedToolID = nil
+        if rowErrors[tool.id] == nil {
+            selectedToolIDs.remove(tool.id)
+        }
+    }
+
+    /// Removes exactly the tools the confirmation opened with, in one
+    /// transaction. An error shows on the batch's first row.
+    private func performRemoval(of batch: ToolMultiSelection) {
+        let ids = batch.removableIDs
+        if let error = appModel.deleteUserTools(ids: Set(ids)) {
+            if let first = ids.first {
+                rowErrors[first] = error
+            }
+        } else {
+            for id in ids {
+                rowErrors[id] = nil
+            }
+            selectedToolIDs = []
         }
     }
 
@@ -1557,6 +1808,13 @@ struct ToolsView: View {
         Binding(
             get: { toolPendingRemoval != nil },
             set: { if !$0 { toolPendingRemoval = nil } }
+        )
+    }
+
+    private var selectionRemovalDialogPresented: Binding<Bool> {
+        Binding(
+            get: { selectionPendingRemoval != nil },
+            set: { if !$0 { selectionPendingRemoval = nil } }
         )
     }
 

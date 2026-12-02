@@ -27,9 +27,11 @@ enum ToolLibraryTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// Resolves the one catalog-level action a represented or fresh preset scope
-/// should present. Keeping this separate from SwiftUI makes the action contract
-/// testable without UI automation.
+/// Resolves the one catalog-level action a preset scope presents. Update from
+/// Catalog comes first when added tools have changes to take; it never adds,
+/// so once it is done a scope with presets left offers its counted Add.
+/// Keeping this separate from SwiftUI makes the action contract testable
+/// without UI automation.
 enum ToolLibraryCatalogScopeAction: Equatable {
     case add
     case update
@@ -309,7 +311,11 @@ struct ToolLibrarySheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if total > 0 {
-                Text(dedupeLine(installed: installed, total: total))
+                Text(dedupeLine(
+                    installed: installed,
+                    total: total,
+                    hasUpdates: appModel.catalogUpdateCount(in: presetSet.presets) > 0
+                ))
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(installed > 0 ? .primary : .secondary)
             }
@@ -366,12 +372,17 @@ struct ToolLibrarySheet: View {
         }
     }
 
-    private func dedupeLine(installed: Int, total: Int) -> String {
+    /// Says what the footer button will do. Update from Catalog never adds,
+    /// so a partly installed bundle with updates is updated first.
+    private func dedupeLine(installed: Int, total: Int, hasUpdates: Bool) -> String {
         if installed == 0 {
             return "\(counted(total, "tool"))."
         }
         if installed < total {
-            return "\(installed) of \(total) already installed — install the remaining \(total - installed)?"
+            let remaining = total - installed
+            return hasUpdates
+                ? "\(installed) of \(total) already installed — update first, then install the remaining \(remaining)."
+                : "\(installed) of \(total) already installed — install the remaining \(remaining)?"
         }
         return total == 1 ? "Already installed." : "All \(total) tools are already installed."
     }

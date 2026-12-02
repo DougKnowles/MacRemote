@@ -15,7 +15,7 @@ to pre-redesign patterns:
 
 - `docs/design/DESIGN-SPEC.md` — information architecture, every page's layout,
   onboarding flow, the parity mapping (§7), and the binding decision log (§1.2,
-  decisions D1–D90). When in doubt about *what* a screen does, this wins.
+  decisions D1–D92). When in doubt about *what* a screen does, this wins.
   Removing a feature is allowed when the decision log records it.
 - `docs/design/DESIGN-GUIDELINES.md` — the living rulebook: design tokens,
   component library, the Liquid Glass usage map, and the copy glossary. When in
@@ -343,7 +343,9 @@ removes any Always Allow on a Flexible Command for those CLIs, because it lost
 the argument rules that limited it. Do not bring those rules back for one CLI.
 Matter and Readwise are ordinary third-party discoveries. A complete first-party
 provider Update from Catalog is authoritative and retires obsolete provider IDs;
-do not add legacy aliases for retired ids.
+do not add legacy aliases for retired ids. Update from Catalog never adds a tool,
+in any scope (D91): it refreshes, adopts, and retires only. Adding missing
+presets goes through the Library's Add or Install (`addUserTools`).
 
 A complete first-party provider refresh may adopt one scanner-created process
 tool only when its provenance-backed execution signature uniquely matches one

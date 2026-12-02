@@ -7,6 +7,48 @@ import Testing
 /// Always Allow grant only while the approved security contract is unchanged.
 /// Every failure must still roll the complete edit back.
 struct AppModelToolUpdateTests {
+    /// Issue #14: sharing a group or a selection is one change, not one per
+    /// tool. A per-tool loop wrote an Activity line per tool, so sharing a
+    /// few hundred pushed every earlier line out of the 250-line log.
+    @MainActor
+    @Test func sharingSeveralToolsIsOneChange() throws {
+        let context = try makeToolUpdateContext()
+        defer { context.tearDown() }
+        let model = context.model
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gammaExecutable = directory.appendingPathComponent("echo")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: gammaExecutable)
+        for name in ["Alpha", "Beta", "Gamma"] {
+            var draft = makeDraft(name: name)
+            if name == "Gamma" {
+                draft.executablePath = gammaExecutable.path
+            }
+            #expect(model.addUserTool(from: draft) == nil)
+        }
+        let ids = model.tools.map(\.id)
+        let gamma = try #require(model.tools.first { $0.name == "Gamma" })
+        model.serverStatus = .running(URL(string: "http://127.0.0.1:61234")!)
+
+        model.logs = []
+        #expect(model.setToolsEnabled(ids: ids, enabled: false).isEmpty)
+        #expect(model.logs.map(\.message) == ["Stopped sharing 3 tools; connected apps can refresh their tool list."])
+        #expect(model.tools.allSatisfy { !model.isToolExposed($0) })
+        #expect(Set(context.defaults.stringArray(forKey: "MacRemote.disabledToolIDs") ?? []).isSuperset(of: ids))
+        #expect(model.toolSurfaceRuntime.toolsSnapshot().allSatisfy { !ids.contains($0.id) })
+
+        // Gamma's executable is gone: it stays Not Shared with its reason for
+        // its row, the other two are shared, and Activity still gets one line.
+        try FileManager.default.removeItem(at: gammaExecutable)
+        model.logs = []
+        let errors = model.setToolsEnabled(ids: ids, enabled: true)
+        #expect(Set(errors.keys) == [gamma.id])
+        #expect(model.logs.map(\.message) == ["Shared 2 tools; 1 stayed Not Shared; connected apps can refresh their tool list."])
+        #expect(model.tools.filter(model.isToolExposed).map(\.name) == ["Alpha", "Beta"])
+    }
+
     /// "Shared" belongs to the exact tool the owner last saw in the app. A
     /// row written into the saved tools file by anything else must not start
     /// shared, or one write to that file would hand an app an unasked tool.
@@ -451,6 +493,92 @@ struct AppModelToolUpdateTests {
         #expect(try Data(contentsOf: storeURL) == originalData)
     }
 
+    /// D92: removing several tools is one transaction. Exactly the chosen
+    /// tools go, with their Not Shared entries and Always Allow grants; the
+    /// rest keep their sharing; Activity gets one line.
+    @MainActor
+    @Test func deleteUserToolsRemovesExactlyTheChosenToolsInOneStep() throws {
+        let context = try makeToolUpdateContext()
+        defer { context.tearDown() }
+        let model = context.model
+        for name in ["First", "Second", "Third"] {
+            #expect(model.addUserTool(from: makeDraft(name: name)) == nil)
+        }
+        let added = model.tools.filter(\.isUserDefined)
+        try #require(added.count == 3)
+        let (first, second, third) = (added[0], added[1], added[2])
+        #expect(model.setToolEnabled(id: first.id, enabled: false) == nil)
+        #expect(model.setToolEnabled(id: third.id, enabled: false) == nil)
+        model.setToolsAlwaysAllowed(true, toolIDs: [first.id, second.id, third.id], clientID: "client-1")
+        let logCount = model.logs.count
+
+        #expect(model.deleteUserTools(ids: [first.id, second.id]) == nil)
+
+        #expect(model.tools.filter(\.isUserDefined).map(\.id) == [third.id])
+        #expect(!model.disabledToolIDs.contains(first.id))
+        #expect(!model.isToolExposed(third))
+        #expect(!model.isToolAlwaysAllowed(toolID: first.id, clientID: "client-1"))
+        #expect(!model.isToolAlwaysAllowed(toolID: second.id, clientID: "client-1"))
+        #expect(model.isToolAlwaysAllowed(toolID: third.id, clientID: "client-1"))
+        #expect(model.logs.count == logCount + 1)
+        #expect(model.logs.first?.message == "Deleted 2 tools.")
+        let saved = try ToolRegistryStore(fileURL: context.storeURL).loadUserDefinedTools()
+        #expect(saved.map(\.id) == [third.id])
+    }
+
+    /// Built-in tools can't be removed, alone or in a batch with the owner's.
+    @MainActor
+    @Test func deleteUserToolsSkipsBuiltInTools() throws {
+        let context = try makeToolUpdateContext()
+        defer { context.tearDown() }
+        let model = context.model
+        #expect(model.addUserTool(from: makeDraft(name: "Mine")) == nil)
+        let mine = try #require(model.tools.first { $0.isUserDefined })
+        let builtIn = try #require(model.allTools.first { !$0.isUserDefined })
+        let toolCount = model.allTools.count
+        let logCount = model.logs.count
+
+        #expect(model.deleteUserTools(ids: [builtIn.id]) == "Only tools you added can be deleted.")
+        #expect(model.allTools.count == toolCount)
+        #expect(model.logs.count == logCount)
+
+        #expect(model.deleteUserTools(ids: [builtIn.id, mine.id]) == nil)
+        #expect(!model.allTools.contains { $0.id == mine.id })
+        #expect(model.allTools.contains { $0.id == builtIn.id })
+        #expect(model.logs.first?.message == "Deleted tool Mine.")
+    }
+
+    /// A failed save keeps every tool of the batch, and everything about it.
+    @MainActor
+    @Test func deleteUserToolsRollsBackTheWholeBatchWhenTheSaveFails() throws {
+        let defaults = try makeIsolatedToolUpdateDefaults()
+        defer { defaults.removePersistentDomain(forName: toolUpdateSuiteName(defaults)) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let storeURL = directory.appendingPathComponent("tools.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let first = try makeDraft(name: "First").makeTool(id: "custom_first")
+        let second = try makeDraft(name: "Second").makeTool(id: "custom_second")
+        let third = try makeDraft(name: "Third").makeTool(id: "custom_third")
+        let originalData = try registryDataIncludingBrokenRow([first, second, third])
+        try originalData.write(to: storeURL)
+        let model = makeTestAppModel(userDefaults: defaults, toolStore: ToolRegistryStore(fileURL: storeURL))
+        connectTestClient(model)
+        #expect(model.setToolEnabled(id: first.id, enabled: false) == nil)
+        model.setToolAlwaysAllowed(true, toolID: third.id, clientID: "client-1")
+        let originalDisabled = model.disabledToolIDs
+
+        #expect(model.deleteUserTools(ids: [first.id, third.id]) != nil)
+
+        #expect(model.tools.map(\.id) == [first.id, second.id, third.id])
+        #expect(model.disabledToolIDs == originalDisabled)
+        #expect(model.isToolAlwaysAllowed(toolID: third.id, clientID: "client-1"))
+        #expect(model.toolSurfaceRuntime.toolsSnapshot().contains { $0.id == third.id })
+        #expect(try Data(contentsOf: storeURL) == originalData)
+    }
+
     /// Uninstalling one CLI while MacRemote runs must not block saving the
     /// others. A save checks only the rows it adds or edits.
     @MainActor
@@ -795,6 +923,34 @@ struct AppModelToolUpdateTests {
         #expect(model.wholeCatalogUpdateCount == countBefore)
     }
 
+    /// Issue #15: with one catalog tool added, the toolbar's Update from
+    /// Catalog added and shared every other preset. It must only refresh.
+    @MainActor
+    @Test func wholeCatalogUpdateNeverAddsOrSharesTools() throws {
+        let context = try makeToolUpdateContext()
+        defer { context.tearDown() }
+        let model = context.model
+        let preset = try #require(
+            DefaultToolPresetCatalog.preset(id: "preset.utilities.current_date")
+        )
+        #expect(model.addUserTools(from: [preset], sourceName: "Date") == nil)
+        #expect(model.wholeCatalogUpdateCount == 0)
+
+        // Make the added tool stale, so the update has real work to do.
+        var staleDraft = ToolDefinitionDraft(tool: try #require(model.tool(id: preset.toolID)))
+        staleDraft.summary = "Old catalog copy."
+        #expect(model.updateUserTool(id: preset.toolID, draft: staleDraft) == nil)
+        let idsBefore = Set(model.allTools.map(\.id))
+        let sharedBefore = Set(model.allTools.filter(model.isToolExposed).map(\.id))
+
+        #expect(model.wholeCatalogUpdateCount == 1)
+        #expect(model.updateUserToolsFromCatalog() == nil)
+
+        #expect(model.tool(id: preset.toolID)?.summary == preset.summary)
+        #expect(Set(model.allTools.map(\.id)) == idsBefore)
+        #expect(Set(model.allTools.filter(model.isToolExposed).map(\.id)) == sharedBefore)
+    }
+
     @MainActor
     @Test func catalogSecurityUpdateRequiresFreshAlwaysAllowApproval() throws {
         let context = try makeToolUpdateContext()
@@ -991,7 +1147,7 @@ struct AppModelToolUpdateTests {
     }
 
     @MainActor
-    @Test func catalogUpdateCountDistinguishesFreshAndPartialProviderScopes() throws {
+    @Test func catalogUpdateCountIgnoresPresetsNotYetAdded() throws {
         let context = try makeToolUpdateContext()
         defer { context.tearDown() }
         let model = context.model
@@ -1002,8 +1158,9 @@ struct AppModelToolUpdateTests {
 
         #expect(model.catalogUpdateCount(in: presets) == 0)
 
+        // One current tool added: the other five are Add work, not updates.
         model.tools = [try firstPreset.draft.makeTool(id: firstPreset.toolID)]
-        #expect(model.catalogUpdateCount(in: presets) == presets.count - 1)
+        #expect(model.catalogUpdateCount(in: presets) == 0)
     }
 
     @MainActor
@@ -1036,11 +1193,13 @@ struct AppModelToolUpdateTests {
         model.disabledToolIDs = startsShared ? [] : [scanned.id]
         model.setToolAlwaysAllowed(true, toolID: scanned.id, clientID: "client-1")
 
-        #expect(model.catalogUpdateCount(in: presets) == presets.count)
+        // The adoption is the only change; the other Frames tools stay unadded.
+        #expect(model.catalogUpdateCount(in: presets) == 1)
         #expect(model.updateUserToolsFromCatalog(presets, sourceName: "Apple Frames") == nil)
 
         let adopted = try #require(model.tool(id: flexiblePreset.toolID))
         #expect(model.tool(id: scanned.id) == nil)
+        #expect(model.tools.filter { $0.id.hasPrefix("frames_") }.map(\.id) == [adopted.id])
         #expect(adopted.permissionEpoch != scanned.permissionEpoch)
         #expect(model.isToolExposed(adopted) == startsShared)
         #expect(!model.disabledToolIDs.contains(scanned.id))
@@ -1049,8 +1208,7 @@ struct AppModelToolUpdateTests {
         #expect(!model.isToolAlwaysAllowed(toolID: adopted.id, clientID: "client-1"))
 
         let persisted = try ToolRegistryStore(fileURL: storeURL).loadUserDefinedTools()
-        #expect(!persisted.contains { $0.id == scanned.id })
-        #expect(persisted.contains { $0.id == adopted.id })
+        #expect(persisted.map(\.id) == [adopted.id])
     }
 
     @MainActor
@@ -1104,17 +1262,25 @@ struct AppModelToolUpdateTests {
             category: .imageProcessing
         )
         let custom = try makeDraft(name: "My Unrelated Tool").makeTool(id: "custom_unrelated")
-        try ToolRegistryStore(fileURL: storeURL).saveUserDefinedTools([retired, custom])
+        let flexiblePreset = try #require(presets.first { $0.toolID == "frames_run" })
+        var staleDraft = flexiblePreset.draft
+        staleDraft.summary = "Old catalog copy."
+        let stale = try staleDraft.makeTool(id: flexiblePreset.toolID)
+        try ToolRegistryStore(fileURL: storeURL).saveUserDefinedTools([retired, custom, stale])
 
         let model = makeTestAppModel(
             userDefaults: defaults,
             toolStore: ToolRegistryStore(fileURL: storeURL)
         )
-        #expect(model.catalogUpdateCount(in: presets) == presets.count + 1)
+        model.disabledToolIDs = [stale.id]
+        // One refresh and one retirement; the five unadded presets stay out.
+        #expect(model.catalogUpdateCount(in: presets) == 2)
         #expect(model.updateUserToolsFromCatalog(presets, sourceName: "Apple Frames") == nil)
 
-        let expectedIDs = Set(presets.map(\.toolID))
-        #expect(Set(model.tools.filter { $0.id.hasPrefix("frames_") }.map(\.id)) == expectedIDs)
+        #expect(model.tools.filter { $0.id.hasPrefix("frames_") }.map(\.id) == [stale.id])
+        let refreshed = try #require(model.tool(id: stale.id))
+        #expect(refreshed.summary == flexiblePreset.summary)
+        #expect(refreshed.permissionEpoch == stale.permissionEpoch)
         #expect(model.tool(id: retired.id) == nil)
         #expect(model.tool(id: custom.id) == custom)
         #expect(model.disabledToolIDs.contains("frames_run"))

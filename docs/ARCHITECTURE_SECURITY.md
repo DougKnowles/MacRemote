@@ -880,10 +880,12 @@ seen. If MacRemote stops between the two writes, the next launch finds every
 new tool already Not Shared.
 
 A complete provider **Update from Catalog** is authoritative for that provider's
-stable ID prefix. It refreshes retained IDs, adds missing current definitions,
-and retires obsolete provider-owned IDs. It can also adopt one unique exact
-scanner-provenance equivalent when no stable row exists and both the saved row
-and current preset are unambiguous. Adoption replaces the scan ID with the
+stable ID prefix. It refreshes retained IDs and retires obsolete provider-owned
+IDs. It never adds a missing definition, in any scope (DESIGN-SPEC D91): only
+the owner's **Add** or **Install** in the Library does, through `addUserTools`,
+where Fixed Commands start Shared and every Flexible Command starts Not Shared.
+It can also adopt one unique exact scanner-provenance equivalent when no stable
+row exists and both the saved row and current preset are unambiguous. Adoption replaces the scan ID with the
 stable catalog ID, creates a fresh permission epoch, clears grants under both
 identities, and transfers the sharing state. An ordinary Add never adopts.
 Hand-authored or ambiguous signature matches remain untouched. Retirement

@@ -11,18 +11,20 @@ struct ToolLibraryCatalogScopeActionTests {
         )
     }
 
-    @Test func representedScopeOffersOnlyCatalogUpdate() {
+    /// Update never adds, so a partly added scope shows Update while an added
+    /// tool has changes, then its counted Add.
+    @Test func partlyAddedScopeOffersUpdateBeforeAdd() {
         #expect(
             ToolLibraryCatalogScopeAction.resolve(
                 remainingCount: 15,
-                updateCount: 15
+                updateCount: 1
             ) == .update
         )
         #expect(
             ToolLibraryCatalogScopeAction.resolve(
-                remainingCount: 16,
-                updateCount: 16
-            ) == .update
+                remainingCount: 15,
+                updateCount: 0
+            ) == .add
         )
     }
 

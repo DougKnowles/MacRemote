@@ -1426,55 +1426,96 @@ final class AppModel {
         builtInCatalogTools.first { $0.id == id } ?? tools.first { $0.id == id }
     }
 
+    /// Shares or stops sharing one tool. Returns why it can't change, or nil.
     func setToolEnabled(id: String, enabled: Bool) -> String? {
-        guard let tool = tool(id: id) else {
-            return "Unknown tool."
-        }
+        setToolsEnabled(ids: [id], enabled: enabled)[id]
+    }
 
-        let wasExposed = isToolExposed(tool)
-        guard wasExposed != enabled else { return nil }
-
-        if enabled {
-            do {
-                try ToolArgumentResolver.validate(tool)
-                invalidSavedToolIDs.remove(id)
-            } catch {
-                let message = "Can't share \(tool.name): \(error.localizedDescription)"
-                appendLog(level: .warning, message)
-                return message
+    /// Shares or stops sharing several tools in one pass (issue #14): one
+    /// save, one update of the running server, and one Activity line, however
+    /// many tools change. A tool that can't be shared stays as it was and
+    /// returns its reason, keyed by id, for its row; the others still change.
+    @discardableResult
+    func setToolsEnabled(ids: [String], enabled: Bool) -> [String: String] {
+        var errors: [String: String] = [:]
+        var refusals: [String] = []
+        var changed: [ToolDefinition] = []
+        var seen = Set<String>()
+        for id in ids where seen.insert(id).inserted {
+            guard let tool = tool(id: id) else {
+                errors[id] = "Unknown tool."
+                continue
             }
+            guard isToolExposed(tool) != enabled else { continue }
+            if enabled, let refusal = shareRefusal(for: tool) {
+                errors[id] = refusal
+                refusals.append(refusal)
+                continue
+            }
+            changed.append(tool)
+        }
+        guard !changed.isEmpty else {
+            if refusals.count == 1 {
+                appendLog(level: .warning, refusals[0])
+            } else if refusals.count > 1 {
+                appendLog(level: .warning, "Couldn't share \(counted(refusals.count, "tool")); each one's row says why.")
+            }
+            return errors
         }
 
-        if enabled,
-           serverStatus.isRunning,
-           tool.permissionRequirements.contains(.fullDiskAccess),
-           !fullDiskAccessReport.isReady {
-            presentFullDiskAccessPrompt(reason: .manualCheck)
-            return "Run Check Access before sharing tools that need Full Disk Access while the server is running."
-        }
-        if enabled,
-           serverStatus.isRunning,
-           MacOSPrivacyAccessService.automaticallyCheckedRequirements(in: [tool]).isEmpty == false,
-           !macOSPrivacyAccessReport.isReady {
-            revealReadinessRow(.privacyPermissions)
-            return "Run Check Access before sharing tools that need macOS privacy access while the server is running."
-        }
-
+        let changedIDs = Set(changed.map(\.id))
         if enabled {
-            disabledToolIDs.remove(id)
+            disabledToolIDs.subtract(changedIDs)
         } else {
-            disabledToolIDs.insert(id)
+            disabledToolIDs.formUnion(changedIDs)
         }
         persistToolExposureState()
         if !enabled, !exposedToolsRequireFullDiskAccess {
             fullDiskAccessPrompt = nil
         }
-        syncRunningToolSurface()
-        appendLog(level: enabled ? .info : .warning, enabled ? "Shared tool \(tool.name)." : "Stopped sharing tool \(tool.name).")
-        if enabled, tool.provenance != nil {
+        syncRunningToolSurface(announce: false)
+        let subject = changed.count == 1 ? "tool \(changed[0].name)" : counted(changed.count, "tool")
+        var message = "\(enabled ? "Shared" : "Stopped sharing") \(subject)"
+        if !refusals.isEmpty {
+            message += "; \(refusals.count) stayed Not Shared"
+        }
+        if serverStatus.isRunning {
+            message += "; connected apps can refresh their tool list"
+        }
+        appendLog(level: enabled && refusals.isEmpty ? .info : .warning, message + ".")
+        let provenanceIDs = enabled ? changed.filter { $0.provenance != nil }.map(\.id) : []
+        if !provenanceIDs.isEmpty {
             // R16 revalidation point: the Share toggle turning on. An identity
             // change flips the tool back to Not Shared.
-            Task { await revalidateToolProvenance(toolID: id) }
+            Task {
+                for id in provenanceIDs {
+                    await revalidateToolProvenance(toolID: id)
+                }
+            }
+        }
+        return errors
+    }
+
+    /// Why `tool` can't be shared now, or nil. A missing access check also
+    /// opens the place to run it; the caller logs.
+    private func shareRefusal(for tool: ToolDefinition) -> String? {
+        do {
+            try ToolArgumentResolver.validate(tool)
+            invalidSavedToolIDs.remove(tool.id)
+        } catch {
+            return "Can't share \(tool.name): \(error.localizedDescription)"
+        }
+        if serverStatus.isRunning,
+           tool.permissionRequirements.contains(.fullDiskAccess),
+           !fullDiskAccessReport.isReady {
+            presentFullDiskAccessPrompt(reason: .manualCheck)
+            return "Run Check Access before sharing tools that need Full Disk Access while the server is running."
+        }
+        if serverStatus.isRunning,
+           MacOSPrivacyAccessService.automaticallyCheckedRequirements(in: [tool]).isEmpty == false,
+           !macOSPrivacyAccessReport.isReady {
+            revealReadinessRow(.privacyPermissions)
+            return "Run Check Access before sharing tools that need macOS privacy access while the server is running."
         }
         return nil
     }
@@ -1704,28 +1745,19 @@ final class AppModel {
         installationIndex.installablePresets(in: presets).count
     }
 
-    /// Catalog refreshes are deliberately provenance-bound: only a tool with
-    /// the preset's stable semantic ID can be updated. A hand-built tool with
-    /// the same executable and arguments is equivalent for deduplication, but
-    /// MacRemote never overwrites it. A complete first-party provider refresh
-    /// may separately adopt one exact scan-provenance equivalent. Missing rows
-    /// count as refresh work only after the selected scope has some installed
-    /// representation; a completely fresh scope remains an Add operation.
+    /// How many changes Update from Catalog would make in `presets`: refreshes
+    /// of added tools, adoptions, and retirements. A preset the owner has not
+    /// added never counts; adding stays with the Library's Add buttons.
+    /// Refreshes are provenance-bound: only a tool with the preset's stable
+    /// semantic ID can be updated. A hand-built tool with the same executable
+    /// and arguments is equivalent for deduplication, but MacRemote never
+    /// overwrites it. A complete first-party provider refresh may separately
+    /// adopt one exact scan-provenance equivalent.
     func catalogUpdateCount(in presets: [DefaultToolPreset] = DefaultToolPresetCatalog.presets) -> Int {
         let index = installationIndex
-        let scanAdoptions = adoptableScannedTools(
-            in: presets,
-            installationIndex: index
-        )
-        let retiredIDs = retiredFedericoToolIDs(for: presets)
-        let scopeIsAlreadyRepresented = index.installedCount(in: presets) > 0 ||
-            !scanAdoptions.isEmpty ||
-            !retiredIDs.isEmpty
-        guard scopeIsAlreadyRepresented else { return 0 }
         return index.updateablePresets(in: presets).count
-            + scanAdoptions.count
-            + index.installablePresets(in: presets).count
-            + retiredIDs.count
+            + adoptableScannedTools(in: presets, installationIndex: index).count
+            + retiredFedericoToolIDs(for: presets).count
     }
 
     func isCatalogUpdateAvailable(for tool: ToolDefinition) -> Bool {
@@ -1733,7 +1765,8 @@ final class AppModel {
     }
 
     /// `catalogUpdateCount()` over the whole catalog, for the Tools toolbar's
-    /// Update from Catalog button.
+    /// Update from Catalog button. It counts only tools the owner has added,
+    /// so it is 0 while every added catalog tool is current.
     var wholeCatalogUpdateCount: Int {
         catalogUpdates.count
     }
@@ -1765,9 +1798,12 @@ final class AppModel {
         return updateUserToolsFromCatalog([preset], sourceName: preset.name)
     }
 
-    /// Reconcile a catalog scope in one transaction: refresh retained IDs, add
-    /// newly cataloged tools, and retire obsolete Federico-owned IDs when the
-    /// complete provider scope is being updated.
+    /// Update the catalog tools the owner already added, in one transaction:
+    /// refresh each added tool to its current definition and, when the
+    /// complete first-party provider scope is being updated, adopt a uniquely
+    /// matching scanned tool into its catalog ID and retire obsolete
+    /// Federico-owned IDs. It never adds a preset the owner has not added, in
+    /// any scope; that is `addUserTools(from:sourceName:)`.
     func updateUserToolsFromCatalog(
         _ presets: [DefaultToolPreset] = DefaultToolPresetCatalog.presets,
         sourceName: String = "Catalog"
@@ -1778,10 +1814,8 @@ final class AppModel {
             in: presets,
             installationIndex: index
         )
-        let addCandidates = index.installablePresets(in: presets)
         let retiredIDs = retiredFedericoToolIDs(for: presets)
-        guard !updateCandidates.isEmpty || !scanAdoptions.isEmpty ||
-                !addCandidates.isEmpty || !retiredIDs.isEmpty else {
+        guard !updateCandidates.isEmpty || !scanAdoptions.isEmpty || !retiredIDs.isEmpty else {
             appendLog(level: .info, "\(sourceName) is already up to date.")
             return nil
         }
@@ -1870,20 +1904,6 @@ final class AppModel {
                 adoptedGrantToolIDs.formUnion([oldID, newID])
             }
 
-            var usedIDs = Set(allTools.map(\.id))
-            for preset in addCandidates {
-                guard usedIDs.insert(preset.toolID).inserted else {
-                    throw ToolIdentifierError.duplicate(preset.toolID)
-                }
-                let added = try preset.draft.makeTool(id: preset.toolID)
-                appendTool(added)
-                // Broad escape hatches are installed for discoverability but
-                // stay out of an agent's default shared surface.
-                if added.isGenericCLIAdapter {
-                    disabledToolIDs.insert(added.id)
-                }
-            }
-
             if !retiredIDs.isEmpty {
                 tools.removeAll { retiredIDs.contains($0.id) }
                 disabledToolIDs.subtract(retiredIDs)
@@ -1899,7 +1919,7 @@ final class AppModel {
             syncRunningToolSurface()
             appendLog(
                 level: .info,
-                "Updated \(sourceName): \(updateCandidates.count) refreshed, \(adoptedOldToolIDs.count) adopted, \(addCandidates.count) added, \(retiredIDs.count) retired."
+                "Updated \(sourceName): \(updateCandidates.count) refreshed, \(adoptedOldToolIDs.count) adopted, \(retiredIDs.count) retired."
             )
             return nil
         } catch {
@@ -3505,28 +3525,46 @@ final class AppModel {
         }
     }
 
+    /// Removes one tool the owner added. Built-in tools can't be removed.
     func deleteUserTool(id: String) -> String? {
-        guard let tool = tools.first(where: { $0.id == id && $0.isUserDefined }) else {
+        deleteUserTools(ids: [id])
+    }
+
+    /// Removes the tools the owner added among `ids` in one transaction (D92):
+    /// one save of tools.json and of the sharing state, each removed tool's
+    /// Always Allow grants cleared, one sync of the running server, and one
+    /// Activity line. Built-in and unknown ids are skipped. If the save
+    /// fails, every tool stays; if nothing matches, nothing changes.
+    func deleteUserTools(ids: Set<String>) -> String? {
+        let removed = tools.filter { ids.contains($0.id) && $0.isUserDefined }
+        guard let firstRemoved = removed.first else {
             return "Only tools you added can be deleted."
         }
+        let removedIDs = Set(removed.map(\.id))
 
         let originalTools = tools
         let originalDisabledToolIDs = disabledToolIDs
         let originalIdentityChanges = provenanceIdentityChanges
         let originalContentUpdates = provenanceContentUpdates
         let originalInvalidToolIDs = invalidSavedToolIDs
-        tools.removeAll { $0.id == id && $0.isUserDefined }
-        disabledToolIDs.remove(id)
-        provenanceIdentityChanges.removeValue(forKey: id)
-        provenanceContentUpdates[id] = nil
-        invalidSavedToolIDs.remove(id)
+        tools.removeAll { removedIDs.contains($0.id) && $0.isUserDefined }
+        disabledToolIDs.subtract(removedIDs)
+        for id in removedIDs {
+            provenanceIdentityChanges.removeValue(forKey: id)
+            provenanceContentUpdates[id] = nil
+        }
+        invalidSavedToolIDs.subtract(removedIDs)
         do {
             try persistUserDefinedTools()
             persistToolExposureState()
-            _ = clientToolPermissionStore.removeToolIDFromAllClients(id)
+            _ = clientToolPermissionStore.removeToolIDsFromAllClients(removedIDs)
             clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
             syncRunningToolSurface()
-            appendLog(level: .warning, "Deleted tool \(tool.name).")
+            if removedIDs.count == 1 {
+                appendLog(level: .warning, "Deleted tool \(firstRemoved.name).")
+            } else {
+                appendLog(level: .warning, "Deleted \(removedIDs.count) tools.")
+            }
             return nil
         } catch {
             tools = originalTools
@@ -3534,7 +3572,8 @@ final class AppModel {
             provenanceIdentityChanges = originalIdentityChanges
             provenanceContentUpdates = originalContentUpdates
             invalidSavedToolIDs = originalInvalidToolIDs
-            appendLog(level: .error, "Could not delete tool: \(error.localizedDescription)")
+            let what = removedIDs.count == 1 ? "tool" : "\(removedIDs.count) tools"
+            appendLog(level: .error, "Could not delete \(what): \(error.localizedDescription)")
             return error.localizedDescription
         }
     }

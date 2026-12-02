@@ -160,11 +160,17 @@ struct ToolInspector: View {
     @Environment(AppModel.self) private var appModel
 
     let tool: ToolDefinition?
+    /// Set while several tools in view are selected (D92); it replaces the
+    /// tool's tabs with a count and the bulk verbs.
+    let selection: ToolMultiSelection?
     @Binding var isCreatingNewTool: Bool
     let onCreated: (String) -> Void
     let onTest: (ToolDefinition) -> Void
     let onDuplicate: (ToolDefinition) -> Void
     let onRemove: (ToolDefinition) -> Void
+    /// Share (true) or stop sharing (false) the selected tools.
+    let onShareSelection: (Bool) -> Void
+    let onRemoveSelection: () -> Void
     /// One-shot deep link (CLI-27 Edit → Definition, CLI-30 Review… → Overview).
     @Binding var requestedTab: ToolInspectorTab?
 
@@ -182,6 +188,8 @@ struct ToolInspector: View {
                         }
                     }
                 )
+            } else if let selection {
+                selectionContent(for: selection)
             } else if let tool {
                 inspectorContent(for: tool)
             } else {
@@ -221,6 +229,36 @@ struct ToolInspector: View {
 
             footer(for: tool)
                 .padding(Space.s3)
+        }
+    }
+
+    /// Several selected tools: their count, a note when built-in tools are
+    /// among them, and the same verbs as the rows' bulk menu. The verbs wrap
+    /// onto a second line in a narrow inspector.
+    private func selectionContent(for selection: ToolMultiSelection) -> some View {
+        VStack(spacing: 0) {
+            EmptyState(
+                selection.title,
+                systemImage: "wrench.and.screwdriver",
+                message: selection.builtInNote
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+
+            FlowLayout {
+                if let title = selection.shareTitle {
+                    Button(title) { onShareSelection(true) }
+                }
+                if let title = selection.stopSharingTitle {
+                    Button(title) { onShareSelection(false) }
+                }
+                if let title = selection.removeTitle {
+                    Button(title, role: .destructive) { onRemoveSelection() }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Space.s3)
         }
     }
 

@@ -677,16 +677,18 @@ struct ActivityLogRow: View {
 
 struct EmptyState: View {
     private enum Mode {
-        case standard(title: String, systemImage: String, message: String, actionTitle: String?, action: (() -> Void)?)
+        case standard(title: String, systemImage: String, message: String?, actionTitle: String?, action: (() -> Void)?)
         case search(text: String)
     }
 
     private let mode: Mode
 
+    /// `message` may be nil only where the title says it all, such as the
+    /// Tools inspector's count of selected tools.
     init(
         _ title: String,
         systemImage: String,
-        message: String,
+        message: String?,
         actionTitle: String? = nil,
         action: (() -> Void)? = nil
     ) {
@@ -710,7 +712,9 @@ struct EmptyState: View {
             ContentUnavailableView {
                 Label(title, systemImage: systemImage)
             } description: {
-                Text(message)
+                if let message {
+                    Text(message)
+                }
             } actions: {
                 if let actionTitle, let action {
                     Button(actionTitle, action: action)

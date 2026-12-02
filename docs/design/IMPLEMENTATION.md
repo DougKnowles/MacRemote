@@ -85,10 +85,10 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 | `ConnectionHero.swift` | **The one custom-glass component** (`GlassEffectContainer`); pure (`ConnectionHeroState`/`ConnectionHeroActions`/`isCompact`) so onboarding reuses it | §4.1 |
 | `ConnectionReadinessCard.swift` | Real five-row readiness card (`AppModel.connectionReadiness`); rows expandable in every state (D1) | §4.2 |
 | `ConnectionAddressCard.swift` | Instant Link / Your Domain, ordered sign-in (Wrangler or pasted token) → domain load → domain/subdomain → deploy flow, `DeployStageList`, AppKit-backed secure token field (AutoFill disabled for opaque API credentials); also **defines `CloudflaredHelperSetup`**, the shared managed-helper offer that `WelcomeView` reuses | §4.3 |
-| `ToolsView.swift` | The Tools page (D63): `HSplitView` of the source column and one page per source; filter chips, Group By, category/source/capability sections, server sections with **Open**, the candidate tool preview, the All MCP Servers scan status, Scan, Add ▾ | §5.1 |
+| `ToolsView.swift` | The Tools page (D63): an `HStack` of the source column and one page per source; filter chips, Group By, category/source/capability sections, server sections with **Open**, the candidate tool preview, the All MCP Servers scan status, Scan, Add ▾. Multi-selection (D92): the keys and the bulk verbs act only on the selected tools drawn on the page (filter chip, search, open sections; `ToolMultiSelection.inView`), for one selected tool or many; the inspector still shows a lone selected tool whose row is out of view; a selected row's context menu offers **Share N Tools** / **Stop Sharing N Tools** / **Remove N Tools…**, ⌫ asks once, the "Remove N tools?" confirmation removes the set captured when it opened (`deleteUserTools(ids:)`), and ⌃⌘S / ⌘D / ⌘⏎ act only on a single selected tool | §5.1, D92 |
 | `ToolsSourceColumn.swift` | `ToolsSource` (persisted selection), the source list, `MCPServerStatus` (chip + column glyph per state) | §5.1, D63 |
 | `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, Share All, Import, endpoint, progress, errors | §5.1, D62/D63 |
-| `ToolInspector.swift` | `.inspector` — Overview; Definition owns the 1 s–24 h timeout; Permissions/Activity + Test/Duplicate/Remove | §5.1 |
+| `ToolInspector.swift` | `.inspector` — Overview; Definition owns the 1 s–24 h timeout; Permissions/Activity + Test/Duplicate/Remove. With several tools selected (D92): "N tools selected", the context menu's three verbs, and "M built-in tools can't be removed." when built-in tools are selected | §5.1, D92 |
 | `SkillsView.swift` | The Skills page (D90): a fixed 300 pt column (All / Shared / Not Shared / Issues chips; toolbar Sort By and source Filter menus, `SkillsSort` / `SkillsSource`; **My Skills** first: the folder row and its skills, then Built into MacRemote / From MCP Servers / Found on This Mac) and the detail: `MySkillsOverview` (folder header, trust note, cards, the no-folder and missing-folder states), `SkillEditor` for an owner skill, `SkillReader` (the editor read-only, over `skillPreview`) for any other, `SkillPreviewPane` for a refused bridged one. Also `NewSkillSheet`, `RenameSkillSheet`, the Move to Trash confirmation, and the folder picker | §5.1a, D90 |
 | `SkillViews.swift` | `SkillRowView` (name, `originDescription`, description, Not Shared / Can't Share, Edited dot, Share switch, refusal line) and `SkillPreviewPane` (D84's read-only view, now only for a refused bridged skill: origin, refusal or omission, description, address/size/file grid, each file's served text) | §5.1a, D84 |
 | `SkillEditor.swift` | `SkillEditor` (bar with Save ⌘S / Revert, notices and disk conflicts, the disclosure rail, the identity header or a reference's path line, the text, the address status line), `SkillIdentityHeader` (name with live checks, the description as "What an app reads before it loads this skill" with its count, typed tokens, the YAML switch and raw header), `SkillDisclosureRail` (the three load levels with `BudgetMeter`s, reference files, outline, checks) | §5.1a, D90 |
@@ -242,9 +242,21 @@ Approval window, and onboarding alike.
   `requestAddFromLibrary()`, `isToolInspectorPresented`, `builtInCatalogTools`
   (native File Transfer group, never persisted), `allTools` (= built-in + user),
   `catalogUpdateCount(in:)`, and `updateUserToolsFromCatalog(_:sourceName:)`.
-  The catalog count is zero for a wholly fresh scope and includes refresh,
-  unique scan-provenance adoption, missing additions, and retirements once the
-  scope is represented.
+  The catalog count includes refreshes, unique scan-provenance adoptions, and
+  retirements only, so it is zero for a wholly fresh scope. Neither adds a
+  missing preset (D91); the Library's Add and Install run `addUserTools`.
+  `deleteUserTools(ids:)` (D92) removes several of the owner's tools in one
+  transaction, all or none: one save of tools.json, Always Allow grants
+  cleared for each, one refresh of the running server's tool list, and one
+  Activity line ("Deleted N tools."). Ids that are not the owner's tools are
+  skipped. `deleteUserTool(id:)` calls it. `setToolsEnabled(ids:enabled:)`
+  (issue #14) shares or stops sharing several tools in one pass: one save of
+  the Not Shared list, one update of the running server, and one Activity line
+  ("Shared N tools; M stayed Not Shared; connected apps can refresh their tool
+  list.", the middle and last parts only when they apply). A tool that can't
+  be shared stays as it was and returns its reason by id for its row. The Tools list's group Share All / Share None menus and the
+  selection's Share and Stop Sharing use it; `setToolEnabled(id:enabled:)`
+  calls it with one id.
 - Token lifetimes (D24): `oauthAccessTokenTTLSeconds` /
   `setOAuthAccessTokenTTLSeconds(_:)`, `oauthRefreshTokenTTLSeconds` /
   `setOAuthRefreshTokenTTLSeconds(_:)` — bound by the Settings › Security pickers.
@@ -1358,17 +1370,21 @@ third-party Flexible Command.
   execution signature; hand-authored, provenance-free, duplicate, ambiguous,
   and partial-provider matches remain untouched.
 - Update from Catalog: `AppModel.updateUserToolsFromCatalog` reconciles a
-  complete first-party provider in one transaction: refresh retained IDs, add
-  current missing IDs, adopt the unique scan-provenance equivalent, and retire
-  obsolete provider-owned IDs. An adoption replaces the scan ID with the stable
-  catalog ID, preserves sharing, and clears Always Allow grants for both
-  identities. Exact-ID refresh preserves
-  semantic ID, permission epoch, sharing state, and unchanged grants. Every
-  Flexible Command added from the Library starts Not Shared (`addUserTools`).
-  Any failure rolls back tools, sharing, and grants together. A wholly fresh scope has update count
-  zero and shows **Add**; any installed, adoptable, or retired representation
-  shows **Update from Catalog**, whose count includes refreshes, adoptions,
-  additions, and retirements.
+  catalog scope in one transaction: it refreshes retained IDs and, for a
+  complete first-party provider, adopts the unique scan-provenance equivalent
+  and retires obsolete provider-owned IDs. It never adds a missing preset, in
+  any scope (D91). An adoption replaces the scan ID with the stable catalog ID,
+  preserves sharing, and clears Always Allow grants for both identities.
+  Exact-ID refresh preserves semantic ID, permission epoch, sharing state, and
+  unchanged grants. Any failure rolls back tools, sharing, and grants together.
+  `catalogUpdateCount(in:)` counts refreshes, adoptions, and retirements. A
+  scope with that work shows **Update from Catalog**; otherwise a scope with
+  missing presets shows its counted **Add** (an app header) or **Install** (a
+  bundle), and a complete one shows **All Added ✓**
+  (`ToolLibraryCatalogScopeAction.resolve`).
+- Adding from the Library: an app's **Add N Tools** and a bundle's **Install N
+  Tools** run `AppModel.addUserTools`, which adds only missing presets. Fixed
+  Commands start Shared; every Flexible Command starts Not Shared.
 - Performance: `DefaultToolPresetCatalog.Storage` caches the launch catalog and
   its lookup indexes. `DefaultToolPresetSet` stores resolved presets. The Tools
   view modifier chain is split into identity-preserving getters to remove the

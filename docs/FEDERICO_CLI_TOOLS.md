@@ -348,9 +348,10 @@ they stay, as the owner's own process tools, under **Everything Else**.
 ### Catalog behavior
 
 - **Update from Catalog** is authoritative for the complete Apple Frames scope.
-  It refreshes retained tool ids, adds missing current tools, and removes
-  obsolete persisted `frames_` ids. Unrelated custom tools remain. Updating one
-  catalog row does not retire its siblings.
+  It refreshes retained tool ids, adopts a matching scanned tool (below), and
+  removes obsolete persisted `frames_` ids. It never adds a tool: **Add** in
+  the Library adds any that are missing (DESIGN-SPEC D91). Unrelated custom
+  tools remain. Updating one catalog row does not retire its siblings.
 - A refreshed tool keeps its semantic id, permission epoch, and Shared or Not
   Shared state. An unchanged security contract keeps an existing Always Allow
   grant; a changed contract asks again.
@@ -373,9 +374,10 @@ longer a valid executable, the call returns an MCP tool error with
 and try again. It never reveals the configured executable path, working
 directory, launch exception, or another local filesystem detail.
 
-Install or reconcile Apple Frames from **Add from Library → Presets → Federico
-Viticci** with **Add** or **Update from Catalog**, or add the **Apple Frames**
-bundle.
+Install Apple Frames from **Add from Library → Presets → Federico Viticci**
+with **Add**, or add the **Apple Frames** bundle. To reconcile an existing
+install, use **Update from Catalog** there to refresh, adopt, and retire, then
+**Add** for any tool still missing.
 
 ### Approval rules
 
