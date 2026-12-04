@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>$(EXECUTABLE_NAME)</string>
+  <key>CFBundleIdentifier</key>
+  <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  <key>CFBundleName</key>
+  <string>MacRemote</string>
+  <key>CFBundleDisplayName</key>
+  <string>MacRemote</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$(MARKETING_VERSION)</string>
+  <key>CFBundleVersion</key>
+  <string>$(CURRENT_PROJECT_VERSION)</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIconName</key>
+  <string>AppIcon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>MacRemoteBuildConfiguration</key>
+  <string>$(MACREMOTE_BUILD_CONFIGURATION)</string>
+  <key>MacRemoteSourceRevision</key>
+  <string>unknown</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>MacRemote needs Automation access when approved command-line tools control other apps on this Mac.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>MacRemote needs Calendar access when approved command-line tools read or update calendar data on this Mac.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>MacRemote needs Calendar access when approved command-line tools read or update calendar data on this Mac.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>MacRemote needs Camera access when approved command-line tools capture or process camera input on this Mac.</string>
+  <key>NSContactsUsageDescription</key>
+  <string>MacRemote needs Contacts access when approved command-line tools read or update contacts on this Mac.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>MacRemote needs Desktop folder access when approved command-line tools read or write files there.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>MacRemote needs Documents folder access when approved command-line tools read or write files there.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>MacRemote needs Downloads folder access when approved command-line tools read or write files there.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>MacRemote needs local network access when approved command-line tools connect to local devices or services.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>MacRemote needs Location access when approved command-line tools use this Mac's location.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>MacRemote needs Microphone access when approved command-line tools record or process audio input on this Mac.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>MacRemote needs network volume access when approved command-line tools read or write mounted network storage.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>MacRemote needs Photos access when approved command-line tools read or update the photo library on this Mac.</string>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>MacRemote needs Reminders access when approved command-line tools read or edit reminders on this Mac.</string>
+  <key>NSRemindersUsageDescription</key>
+  <string>MacRemote needs Reminders access when approved command-line tools edit reminders on this Mac.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>MacRemote needs removable volume access when approved command-line tools read or write external storage.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>MacRemote needs Screen Recording access when approved command-line tools inspect or capture the screen.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>MacRemote needs Speech Recognition access when approved command-line tools transcribe speech on this Mac.</string>
+</dict>
+</plist>

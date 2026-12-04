@@ -22,6 +22,11 @@ See `AGENTS.md` for why the SDK pin is mandatory (Command Line Tools: broken 27
 SDK `@State` macro + no XCTest). `Package.swift` targets `.macOS(.v26)` and
 carries path-guarded CLT test-linking workarounds.
 
+Full Xcode can Build & Run from a generated project (`docs/XCODE.md`,
+`xcodegen generate`). That app links the package sources and stages the same
+resource bundle, icons, and Info.plist keys as the scripts. Release packaging
+stays `script/package_release.sh`.
+
 **Bundled resources.** `Resources/` is no longer excluded wholesale. The app's
 own icon/favicon art (`AppIcon.icon`, `Assets.car`, `AppIcon.icns`,
 `Favicon.{ico,png}`, `MacRemoteConnectorIcon{,128,64}.png`) is excluded file by file — it is copied

@@ -1,0 +1,13 @@
+// Shared Xcode settings for Debug and Release.
+//
+// Assign the defaults above the include. xcconfig keeps the last assignment,
+// so Signing.local.xcconfig (gitignored) replaces any name it sets again.
+// Do not put a team ID in this file.
+
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+MACREMOTE_BUNDLE_IDENTIFIER = com.macstories.MacRemote
+MARKETING_VERSION = 1.3.1
+CURRENT_PROJECT_VERSION = 1
+
+#include? "Signing.local.xcconfig"
