@@ -2015,7 +2015,7 @@ private struct ToolRowView: View {
             chips(detail)
 
             Toggle("Share", isOn: shareBinding)
-                .toggleStyle(.switch)
+                .toggleStyle(.deferredSwitch)
                 .labelsHidden()
                 .controlSize(.small)
                 .accessibilityLabel("Share \(tool.name)")

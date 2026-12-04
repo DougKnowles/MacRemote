@@ -77,7 +77,7 @@ struct ConnectionTailnetCard: View {
                 get: { appModel.isTailnetSharingEnabled },
                 set: { appModel.requestTailnetSharing($0) }
             ))
-            .toggleStyle(.switch)
+            .toggleStyle(.deferredSwitch)
             .disabled(!appModel.isTailscaleInstalled && !appModel.isTailnetSharingEnabled)
 
             Text("Tailscale Serve gives MacRemote an address that only devices on your tailnet can reach. Nothing is public.")

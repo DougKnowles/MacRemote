@@ -131,7 +131,7 @@ struct SkillRowView: View {
             }
 
             Toggle("Share", isOn: shareBinding)
-                .toggleStyle(.switch)
+                .toggleStyle(.deferredSwitch)
                 .labelsHidden()
                 .controlSize(.small)
                 .disabled(skill.refusal != nil)
@@ -226,7 +226,7 @@ struct SkillPreviewPane: View {
             Spacer()
 
             Toggle("Shared", isOn: shareBinding)
-                .toggleStyle(.switch)
+                .toggleStyle(.deferredSwitch)
                 .fixedSize()
                 .disabled(skill.refusal != nil)
                 .accessibilityLabel("Share \(skill.name)")

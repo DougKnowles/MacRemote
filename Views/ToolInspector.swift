@@ -621,7 +621,7 @@ private struct ToolOverviewTab: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .toggleStyle(.switch)
+        .toggleStyle(.deferredSwitch)
         .controlSize(.small)
     }
 
@@ -854,6 +854,7 @@ struct ToolDefinitionForm: View {
             permissionsSection
         }
         .formStyle(.grouped)
+        .toggleStyle(.deferredFormSwitch)
         .disabled(!isEditable)
         .fileImporter(
             isPresented: $isExecutablePickerPresented,
@@ -1246,7 +1247,7 @@ private struct ToolPermissionsTab: View {
                 .foregroundStyle(.secondary)
             }
         }
-        .toggleStyle(.switch)
+        .toggleStyle(.deferredSwitch)
         .controlSize(.small)
     }
 

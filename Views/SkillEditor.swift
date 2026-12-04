@@ -129,7 +129,7 @@ struct SkillEditor: View {
             Spacer(minLength: Space.s3)
 
             Toggle("Shared", isOn: shareBinding)
-                .toggleStyle(.switch)
+                .toggleStyle(.deferredSwitch)
                 .fixedSize()
                 .disabled(skill.refusal != nil)
                 .accessibilityLabel("Share \(skill.name)")

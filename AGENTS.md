@@ -15,7 +15,7 @@ to pre-redesign patterns:
 
 - `docs/design/DESIGN-SPEC.md` — information architecture, every page's layout,
   onboarding flow, the parity mapping (§7), and the binding decision log (§1.2,
-  decisions D1–D94). When in doubt about *what* a screen does, this wins.
+  decisions D1–D95). When in doubt about *what* a screen does, this wins.
   Removing a feature is allowed when the decision log records it.
 - `docs/design/DESIGN-GUIDELINES.md` — the living rulebook: design tokens,
   component library, the Liquid Glass usage map, and the copy glossary. When in
@@ -23,6 +23,12 @@ to pre-redesign patterns:
 - `docs/design/IMPLEMENTATION.md` — the as-built map: scenes, file layout,
   component locations, and the AppModel API surface the views bind to. Start here
   to navigate the code.
+
+Every switch is `.toggleStyle(.deferredSwitch)`, never `.toggleStyle(.switch)`
+(D95): a system switch changed during SwiftUI's update can freeze the app
+while Screen Sharing or another accessibility client is watching (#14). A
+`.formStyle(.grouped)` Form that holds toggles also needs
+`.toggleStyle(.deferredFormSwitch)`, since its toggles are system switches.
 
 If a change contradicts these docs, either follow the docs or update the docs in
 the same change and say why. Silent drift from the spec is a defect.

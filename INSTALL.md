@@ -28,7 +28,7 @@ the fastest setup.
 
 1. Open [MacRemote's releases on
    GitHub](https://github.com/viticci/MacRemote/releases) and download
-   `MacRemote-1.3-macos-universal2.zip` from the latest release.
+   `MacRemote-1.3.1-macos-universal2.zip` from the latest release.
 2. Double-click the ZIP. **MacRemote** appears next to it.
 3. Drag **MacRemote** into your Applications folder.
 4. Open Applications and double-click **MacRemote**.

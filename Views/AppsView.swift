@@ -682,7 +682,7 @@ private struct ToolPolicyRow: View {
                         }
                     )
                 )
-                .toggleStyle(.switch)
+                .toggleStyle(.deferredSwitch)
                 .help(consequence ?? "Turn this on and \(client.name) runs \(tool.name) without asking.")
             } else {
                 // D79: a read-only tool never asks, so a switch would change nothing.

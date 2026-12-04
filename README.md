@@ -89,7 +89,7 @@ ChatGPT or Claude), and at least one tool to share. You don't need Xcode,
 Homebrew, or a Cloudflare account. MacRemote installs and verifies the one
 helper it needs by itself.
 
-1. **Download it.** Get `MacRemote-1.3-macos-universal2.zip` from the
+1. **Download it.** Get `MacRemote-1.3.1-macos-universal2.zip` from the
    [latest release](https://github.com/viticci/MacRemote/releases) on GitHub.
 2. **Install it.** Unzip it, move **MacRemote** to Applications, and open it.
    It's signed and notarized by Apple, so it opens like any other app.

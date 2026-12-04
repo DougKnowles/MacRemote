@@ -77,6 +77,7 @@ private struct GeneralSettingsPane: View {
             CloudflareHelperSettingsSection()
         }
         .formStyle(.grouped)
+        .toggleStyle(.deferredFormSwitch)
     }
 }
 

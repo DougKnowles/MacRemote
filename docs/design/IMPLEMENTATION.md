@@ -109,6 +109,9 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 - `Tokens.swift` — `Space` (spacing scale), `TypeRamp` (text-style helpers,
   e.g. `heroStatus`, `rowDetail`, `truthNote`), semantic color roles, concentric
   radii. **The only source of spacing/type/color.**
+- `DeferredSwitch.swift` — `DeferredSwitchToggleStyle` (`.deferredSwitch`, and
+  `.deferredFormSwitch` for a grouped Form), the only switch style (D95):
+  AppKit's `NSSwitch`, set after SwiftUI's update.
 - `Components.swift` — `StatusOrb`, `FlowLayout` (wrapping chip rows), `StatChip`, `StateChip`, `Card` (collapsed-
   summary variant), `KeyValueGrid`/`KeyValueRow`, `CopyButton` (writes pasteboard
   + calls injected audit closure), `MonoValue`, `CountdownRing`, `ActivityLogRow`,

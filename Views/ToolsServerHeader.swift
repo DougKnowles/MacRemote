@@ -141,7 +141,7 @@ struct ImportedServerHeader: View {
             }
 
             Toggle("Share All", isOn: shareAllBinding)
-                .toggleStyle(.switch)
+                .toggleStyle(.deferredSwitch)
                 .controlSize(.small)
                 .fixedSize()
 
