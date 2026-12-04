@@ -99,13 +99,34 @@ class XcodeProjectContractTests(unittest.TestCase):
         example = SIGNING_EXAMPLE.read_text()
         self.assertNotIn(UPSTREAM_TEAM, example)
         self.assertIn(f"DEVELOPMENT_TEAM = {PERSONAL_TEAM}", example)
+        self.assertNotIn("?=", example)
         config = XCCONFIG.read_text()
-        self.assertIn('#include? "Signing.local.xcconfig"', config)
-        self.assertLess(
-            config.index('#include? "Signing.local.xcconfig"'),
-            config.index("DEVELOPMENT_TEAM ?="),
-        )
-        self.assertIn("MACREMOTE_BUNDLE_IDENTIFIER ?= com.macstories.MacRemote", config)
+        include = '#include? "Signing.local.xcconfig"'
+        self.assertIn(include, config)
+        self.assertIn("CODE_SIGN_STYLE = Automatic", config)
+        self.assertIn("MACREMOTE_BUNDLE_IDENTIFIER = com.macstories.MacRemote", config)
+        self.assertIn("MARKETING_VERSION = 1.3.1", config)
+        self.assertIn("CURRENT_PROJECT_VERSION = 1", config)
+        assignments = [
+            line
+            for line in config.splitlines()
+            if line.strip() and not line.lstrip().startswith("//") and not line.lstrip().startswith("#")
+        ]
+        include_at = config.index(include)
+        for line in assignments:
+            self.assertLess(config.index(line), include_at, line)
+        self.assertTrue(config.rstrip().endswith(include))
+        for path in (ROOT / "Xcode").rglob("*"):
+            if path.suffix not in {".xcconfig", ".example"} and not path.name.endswith(".xcconfig.example"):
+                continue
+            for line in path.read_text().splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("//"):
+                    continue
+                self.assertNotIn("?=", line, path)
+                self.assertNotIn("+=", line, path)
+                self.assertNotIn(":=", line, path)
+        self.assertNotIn("?=", PROJECT.read_text())
 
     def test_project_paths_exist(self) -> None:
         spec = PROJECT.read_text()

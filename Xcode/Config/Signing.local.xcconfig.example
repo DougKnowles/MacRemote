@@ -2,8 +2,10 @@
 //
 //   cp Xcode/Config/Signing.local.xcconfig.example Xcode/Config/Signing.local.xcconfig
 //
-// Signing.local.xcconfig is gitignored. Xcode reads it. This example is not
-// read by the build. Doug Knowles's personal Apple Development team:
+// Project.xcconfig includes that copy at the bottom. xcconfig keeps the last
+// assignment, so each line below replaces the default of the same name.
+// Signing.local.xcconfig is gitignored. This example is not read by the build.
+// Doug Knowles's personal Apple Development team:
 
 DEVELOPMENT_TEAM = 3C84LKEGJN
 

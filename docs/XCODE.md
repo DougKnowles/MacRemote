@@ -46,11 +46,11 @@ you use another team. Sign in to Xcode with the Apple ID that owns the team
 (Xcode → Settings → Accounts) before the first build. The first build can
 ask to register this Mac and create a development profile. Allow it.
 
-`Project.xcconfig` includes the local file first. In an xcconfig, the first
-assignment wins, so the local file overrides the defaults. Settings you
-change under Signing & Capabilities are stored in the generated project and
-disappear the next time you run `xcodegen generate`. Put anything you need
-to keep in `Signing.local.xcconfig`.
+`Project.xcconfig` assigns the defaults, then includes the local file.
+xcconfig keeps the last assignment, so a name set in `Signing.local.xcconfig`
+replaces the default. Settings you change under Signing & Capabilities are
+stored in the generated project and disappear the next time you run
+`xcodegen generate`. Put anything you need to keep in `Signing.local.xcconfig`.
 
 To launch with an ad-hoc signature and no team, set these in the local file
 instead:
