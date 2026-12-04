@@ -19,9 +19,16 @@ enum MCPConfigLocator {
         case claudeCodeProjects
     }
 
+    /// MacRemote's own list of servers the owner added (D94). Only
+    /// `AddedMCPServers` writes it; the scanner reads it like any other config.
+    static func addedServersFile(homeDirectory: URL) -> URL {
+        homeDirectory.appendingPathComponent("Library/Application Support/MacRemote/mcp-servers.json")
+    }
+
     /// Every file the scanner reads for configured servers (excluding runtime CLI).
     static func fileTargets(homeDirectory: URL) -> [FileTarget] {
         [
+            addedServersFile(homeDirectory: homeDirectory),
             homeDirectory.appendingPathComponent(".codex/config.toml"),
             homeDirectory.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json"),
             homeDirectory.appendingPathComponent(".mcp.json"),
@@ -98,6 +105,9 @@ enum MCPConfigLocator {
                 return [.json(source: "cline", rootKey: "mcpServers")]
             }
         case "mcp-servers.json":
+            if relative.hasSuffix("/Library/Application Support/MacRemote/mcp-servers.json") {
+                return [.json(source: AddedMCPServers.source, rootKey: "mcpServers")]
+            }
             return [.json(source: "xcode_coding_assistant", rootKey: "mcpServers")]
         case "opencode.json", "opencode.jsonc":
             return [.json(source: "opencode", rootKey: "mcp")]

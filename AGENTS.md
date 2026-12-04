@@ -15,7 +15,7 @@ to pre-redesign patterns:
 
 - `docs/design/DESIGN-SPEC.md` — information architecture, every page's layout,
   onboarding flow, the parity mapping (§7), and the binding decision log (§1.2,
-  decisions D1–D92). When in doubt about *what* a screen does, this wins.
+  decisions D1–D94). When in doubt about *what* a screen does, this wins.
   Removing a feature is allowed when the decision log records it.
 - `docs/design/DESIGN-GUIDELINES.md` — the living rulebook: design tokens,
   component library, the Liquid Glass usage map, and the copy glossary. When in
@@ -57,9 +57,10 @@ path-guarded CLT test-linking workarounds (harmless under Xcode). Tests use
 `script/build_and_run.sh` (run/verify modes) `pkill`s the running app before
 relaunching — which also kills any child `cloudflared` tunnel. If a live tunnel
 is serving a session, prefer `--build-only`.
-MacRemote's only connection paths are its loopback URL on this Mac and an
-app-managed Cloudflare public link. Do not add another tunnel product or
-connection state without an explicit design decision.
+MacRemote's connection paths are its loopback URL on this Mac, an
+app-managed Cloudflare public link, and sharing on the owner's tailnet with
+Tailscale Serve (D93). Do not add another tunnel product or connection state
+without an explicit design decision.
 
 MacRemote can install its own pinned copy of Cloudflare's helper
 (`CloudflaredManager`, decision D44) under
@@ -77,6 +78,16 @@ While a helper runs, a second `MacRemote` process runs beside it: the tether
 `--tether-helper`. It stops the helper if the app crashes or is killed. Keep
 `MacRemoteMain.main()` checking for that flag before any app code, and never
 pass a tether executable from tests.
+
+The Tailscale command is app infrastructure too (`TailnetService`, D93). It is
+looked for only at its fixed paths (`TailnetService.commandPaths`), never in
+`ExecutableLocator.searchDirectories`, never as a tool or preset. MacRemote runs
+`tailscale serve --https=7443 http://127.0.0.1:<port>` in the foreground as its
+own child, with a tether and a child record (`tailnet-helper.json`). Never add
+`--bg`, Funnel, `serve reset`, or a `--yes` that replaces another mount, and
+keep the port one Funnel can't publish. When testing, never run a `tailscale`
+command that changes the owner's Serve configuration; the tests use a fake
+`tailscale` script.
 
 When you change the pinned helper version in `Models/CloudflaredManifest.swift`,
 add the outgoing release's executable digests to
@@ -237,7 +248,11 @@ public link stays unavailable until a manual reinstall.
   non-manual owner disappears; an unreadable owner fails closed and preserves
   it. The MCP scanner reads the explicit config paths in `MCPConfigLocator` and
   Claude Extension `manifest.json` files, not general Codex or Claude plugin
-  registries. One narrow exception (D84): `FoundSkillScanner` reads skills from
+  registries. One of those paths is MacRemote's own list of servers the owner
+  added (D94, `~/Library/Application Support/MacRemote/mcp-servers.json`,
+  source `macremote`). Only `AddedMCPServers` writes it (owner-only, never
+  through a link, never over a file it can't read); it is an ordinary owner
+  for reconciliation, never `manual`. One narrow exception (D84): `FoundSkillScanner` reads skills from
   `~/.claude/skills/<name>/`, `~/.codex/skills/<name>/`,
   `~/.agents/skills/<name>/`, and the newest version of each plugin's
   `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/skills/<name>/`:

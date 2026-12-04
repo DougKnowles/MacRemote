@@ -159,6 +159,10 @@ final class LocalMCPServer: @unchecked Sendable {
     /// Returns the host name of the public link while it is up, or nil. Asked
     /// on every request, so it must be cheap and safe to call from any thread.
     typealias PublicHostProvider = @Sendable () -> String?
+    /// Returns `<name>:7443` while Tailscale Serve shares this server on the
+    /// owner's tailnet (SPEC D93), or nil. Asked on every request, like
+    /// `PublicHostProvider`.
+    typealias TailnetHostProvider = @Sendable () -> String?
     /// Returns the owner's result-card choice (SPEC D77). Asked once per
     /// tools/list and once per tool result, from any thread.
     typealias ResultCardPreferencesProvider = @Sendable () -> ResultCardPreferences
@@ -240,6 +244,7 @@ final class LocalMCPServer: @unchecked Sendable {
     private let instanceID: String
     private let toolProvider: ToolProvider
     private let publicHost: PublicHostProvider
+    private let tailnetHost: TailnetHostProvider
     private let resultCardPreferences: ResultCardPreferencesProvider
     private let longRunningTools: LongRunningToolsProvider
     private let skillCatalog: SkillCatalogProvider
@@ -263,6 +268,7 @@ final class LocalMCPServer: @unchecked Sendable {
         instanceID: String,
         tools: [ToolDefinition],
         publicHost: @escaping PublicHostProvider = { nil },
+        tailnetHost: @escaping TailnetHostProvider = { nil },
         resultCardPreferences: @escaping ResultCardPreferencesProvider = { .everyTool },
         longRunningTools: @escaping LongRunningToolsProvider = { [] },
         skillCatalog: @escaping SkillCatalogProvider = { .builtInOnly },
@@ -280,6 +286,7 @@ final class LocalMCPServer: @unchecked Sendable {
         self.instanceID = instanceID
         self.toolProvider = { tools }
         self.publicHost = publicHost
+        self.tailnetHost = tailnetHost
         self.resultCardPreferences = resultCardPreferences
         self.longRunningTools = longRunningTools
         self.skillCatalog = skillCatalog
@@ -299,6 +306,7 @@ final class LocalMCPServer: @unchecked Sendable {
         instanceID: String,
         toolProvider: @escaping ToolProvider,
         publicHost: @escaping PublicHostProvider = { nil },
+        tailnetHost: @escaping TailnetHostProvider = { nil },
         resultCardPreferences: @escaping ResultCardPreferencesProvider = { .everyTool },
         longRunningTools: @escaping LongRunningToolsProvider = { [] },
         skillCatalog: @escaping SkillCatalogProvider = { .builtInOnly },
@@ -316,6 +324,7 @@ final class LocalMCPServer: @unchecked Sendable {
         self.instanceID = instanceID
         self.toolProvider = toolProvider
         self.publicHost = publicHost
+        self.tailnetHost = tailnetHost
         self.resultCardPreferences = resultCardPreferences
         self.longRunningTools = longRunningTools
         self.skillCatalog = skillCatalog
@@ -915,7 +924,7 @@ final class LocalMCPServer: @unchecked Sendable {
                 request: request,
                 issuer: base,
                 resource: mcpResourceURL,
-                caller: isPublicRequest ? Self.publicCaller(request) : nil
+                caller: isPublicRequest ? remoteCaller(request) : nil
             )
         case ("GET", "/authorize/status"):
             return authorizationStatus(request)
@@ -1076,11 +1085,12 @@ final class LocalMCPServer: @unchecked Sendable {
     /// request names a host this server does not serve.
     ///
     /// A web page can point its own host name at 127.0.0.1 (DNS rebinding) and
-    /// then reach this port under that name. So only two kinds of Host are
-    /// served: this Mac's own loopback address with the server's port, and the
-    /// public link's host as the app reports it. The URL is built from those
-    /// known values, never from a header, because it becomes the sign-in
-    /// issuer that access tokens are bound to.
+    /// then reach this port under that name. So only three kinds of Host are
+    /// served: this Mac's own loopback address with the server's port, the
+    /// public link's host as the app reports it, and the tailnet address's
+    /// host and port while Tailscale Serve shares this server. The URL is
+    /// built from those known values, never from a header, because it becomes
+    /// the sign-in issuer that access tokens are bound to.
     private func servedBaseURL(for request: HTTPRequest, activePort: UInt16) -> String? {
         guard let host = request.hostHeader?.lowercased() else {
             return nil
@@ -1094,7 +1104,19 @@ final class LocalMCPServer: @unchecked Sendable {
            host == publicHost || host == "\(publicHost):443" {
             return "https://\(publicHost)"
         }
+        // Tailscale Serve keeps the caller's Host too, port included.
+        if isTailnetHost(host) {
+            return "https://\(host)"
+        }
         return nil
+    }
+
+    /// True when `host` (lowercased) is the tailnet address's host and port.
+    private func isTailnetHost(_ host: String?) -> Bool {
+        guard let host, let tailnetHost = tailnetHost()?.lowercased(), !tailnetHost.isEmpty else {
+            return false
+        }
+        return host == tailnetHost
     }
 
     private func isAllowedOrigin(for request: HTTPRequest, base: String, activePort: UInt16) -> Bool {
@@ -1200,7 +1222,7 @@ final class LocalMCPServer: @unchecked Sendable {
         for group: PublicRateLimitGroup,
         request: HTTPRequest
     ) -> Data? {
-        let decision = publicRateLimiter.check(group: group, caller: Self.publicCaller(request))
+        let decision = publicRateLimiter.check(group: group, caller: remoteCaller(request))
         guard !decision.allowed else { return nil }
 
         if decision.shouldLog {
@@ -1214,15 +1236,34 @@ final class LocalMCPServer: @unchecked Sendable {
         )
     }
 
-    /// Who is asking on the public link, for per-caller limits. Cloudflare
-    /// sets `CF-Connecting-IP` at its edge and replaces any value the caller
-    /// sent. An IPv6 address counts by its /64 block, which one subscriber
-    /// usually holds whole; otherwise one caller could use a new address for
-    /// every request.
-    private static func publicCaller(_ request: HTTPRequest) -> String {
-        publicCaller(address: request.headers["cf-connecting-ip"])
+    /// Who is asking from another device, for per-caller limits and sign-in
+    /// requests. On the tailnet address it is the address Tailscale Serve
+    /// puts in `X-Forwarded-For`, which replaces any value the caller sent.
+    /// Serve passes `CF-Connecting-IP` through untouched, so that header is
+    /// never read there. Every other remote request comes through the public
+    /// link (`publicCaller(address:)`).
+    private func remoteCaller(_ request: HTTPRequest) -> String {
+        if isTailnetHost(request.hostHeader?.lowercased()) {
+            return Self.tailnetCaller(forwardedFor: request.headers["x-forwarded-for"])
+        }
+        return Self.publicCaller(address: request.headers["cf-connecting-ip"])
     }
 
+    /// The last address in `X-Forwarded-For`, whole. Every tailnet IPv6
+    /// address shares one /48, so grouping as `publicCaller` does would make
+    /// all tailnet devices one caller.
+    static func tailnetCaller(forwardedFor: String?) -> String {
+        guard let last = forwardedFor?.split(separator: ",").last?.trimmingCharacters(in: .whitespaces),
+              !last.isEmpty else {
+            return "unknown"
+        }
+        return last
+    }
+
+    /// Who is asking on the public link. Cloudflare sets `CF-Connecting-IP`
+    /// at its edge and replaces any value the caller sent. An IPv6 address
+    /// counts by its /64 block, which one subscriber usually holds whole;
+    /// otherwise one caller could use a new address for every request.
     static func publicCaller(address: String?) -> String {
         guard let address = address?.trimmingCharacters(in: .whitespaces), !address.isEmpty else {
             return "unknown"

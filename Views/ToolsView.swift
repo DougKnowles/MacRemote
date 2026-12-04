@@ -259,6 +259,25 @@ private struct ServerRefreshRequest: Identifiable {
     var id: String { candidateID }
 }
 
+/// Remove Server… on a server MacRemote's own list declares (D94, §5.7).
+private struct ServerRemovalRequest: Identifiable {
+    let candidateID: String
+    let serverName: String
+    /// Its imported tools, 0 when it was never imported.
+    let toolCount: Int
+
+    var id: String { candidateID }
+
+    var message: String {
+        let leaves = "It leaves MacRemote's server list."
+        switch toolCount {
+        case 0: return leaves
+        case 1: return leaves + " Unless another app lists it too, its tool and that tool's Always Allow settings are removed."
+        default: return leaves + " Unless another app lists it too, its \(toolCount) tools and their Always Allow settings are removed."
+        }
+    }
+}
+
 // MARK: - ToolsView
 
 /// The Tools page (D63): a source column on the left — command-line groups,
@@ -285,6 +304,8 @@ struct ToolsView: View {
     /// Several tools to remove, captured when the confirmation opens (D92).
     @State private var selectionPendingRemoval: ToolMultiSelection?
     @State private var serverPendingRefresh: ServerRefreshRequest?
+    @State private var serverPendingRemoval: ServerRemovalRequest?
+    @State private var isAddingMCPServer = false
     @State private var lastImportServerID: String?
     @State private var lastImportServerIdentity: String?
     @State private var lastSignInServerID: String?
@@ -331,6 +352,9 @@ struct ToolsView: View {
             .sheet(item: $testingTool) { tool in
                 ToolTestSheet(tool: tool)
             }
+            .sheet(isPresented: $isAddingMCPServer) {
+                AddMCPServerSheet()
+            }
     }
 
     private var toolsDialogs: some View {
@@ -365,6 +389,16 @@ struct ToolsView: View {
             } message: { request in
                 Text("Refreshing updates this server's \(counted(request.toolCount, "tool")). Unchanged tools keep Always Allow; changed or removed tools ask again.")
             }
+            .confirmationDialog(
+                "Remove “\(serverPendingRemoval?.serverName ?? "")”?",
+                isPresented: serverRemovalDialogPresented,
+                titleVisibility: .visible,
+                presenting: serverPendingRemoval
+            ) { request in
+                Button("Remove Server", role: .destructive) { performServerRemoval(request) }
+            } message: { request in
+                Text(request.message)
+            }
     }
 
     private var toolsLifecycle: some View {
@@ -377,6 +411,9 @@ struct ToolsView: View {
             }
             .onChange(of: familyIdentities) {
                 followImportedFamily()
+            }
+            .onChange(of: appModel.addedMCPServerCandidateID) {
+                followAddedServer()
             }
             .task {
                 consumePendingToolsCommand()
@@ -551,11 +588,13 @@ struct ToolsView: View {
             ) {
                 EmptyView()
             } detail: {
-                Text("Find the MCP servers your Mac's AI apps already use, and share their tools through MacRemote.")
+                Text("Find the MCP servers your Mac's AI apps already use, or add one here, and share their tools through MacRemote.")
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } actions: {
+                Button("Add MCP Server…", systemImage: "plus") { isAddingMCPServer = true }
+                    .help("Add a server that runs on this Mac, by its command or address")
                 Button(
                     appModel.localMCPScanState.isScanning ? "Scanning…" : "Scan This Mac",
                     systemImage: "sparkle.magnifyingglass"
@@ -574,6 +613,7 @@ struct ToolsView: View {
                     server: family.header,
                     status: status(for: family.header),
                     error: rowErrors["server.\(identity)"]
+                        ?? family.header.candidate.flatMap { rowErrors["remove.\($0.id)"] }
                         ?? importError(for: family.header.candidate?.id)
                         ?? signInError(for: family.header.candidate?.id),
                     shareAllBinding: Binding(
@@ -598,6 +638,9 @@ struct ToolsView: View {
                                 toolCount: family.header.totalCount
                             )
                         }
+                    },
+                    removeAction: family.header.candidate.flatMap { candidate in
+                        removeAction(for: candidate, serverName: family.header.name, toolCount: family.header.totalCount)
                     }
                 )
             }
@@ -607,11 +650,31 @@ struct ToolsView: View {
                 CandidateServerHeader(
                     candidate: candidate,
                     status: status(for: candidate),
-                    importError: importError(for: candidate.id) ?? signInError(for: candidate.id),
+                    importError: rowErrors["remove.\(candidate.id)"]
+                        ?? importError(for: candidate.id)
+                        ?? signInError(for: candidate.id),
                     signInAction: { signIn(candidateID: candidate.id) },
-                    importAction: { importServer(candidate) }
+                    importAction: { importServer(candidate) },
+                    removeAction: removeAction(for: candidate, serverName: candidate.displayName, toolCount: 0)
                 )
             }
+        }
+    }
+
+    /// Remove Server… for a server MacRemote's own list declares (D94);
+    /// nil for a server only other apps list.
+    private func removeAction(
+        for candidate: LocalMCPServerCandidate,
+        serverName: String,
+        toolCount: Int
+    ) -> (() -> Void)? {
+        guard candidate.isInAddedServerList else { return nil }
+        return {
+            serverPendingRemoval = ServerRemovalRequest(
+                candidateID: candidate.id,
+                serverName: serverName,
+                toolCount: toolCount
+            )
         }
     }
 
@@ -877,6 +940,7 @@ struct ToolsView: View {
             Menu {
                 Button("New Tool…") { beginNewTool() }
                 Button("Add from Library…") { openLibrary(at: .bundles) }
+                Button("Add MCP Server…") { isAddingMCPServer = true }
                 Divider()
                 Button("Scan for MCP Servers") { appModel.scanLocalMCPServers() }
                 Button("Scan for Command-Line Tools…") { openCommandLineToolsTab() }
@@ -1691,6 +1755,34 @@ struct ToolsView: View {
         source = .server(identity)
     }
 
+    /// After Add MCP Server…, opens the new server's page and follows its
+    /// import there, as Import does (D94). A server whose tools are already
+    /// here (another app listed it first) opens its imported page.
+    private func followAddedServer() {
+        guard let id = appModel.addedMCPServerCandidateID else { return }
+        appModel.addedMCPServerCandidateID = nil
+        guard let candidate = appModel.localMCPScanState.candidate(id: id) else { return }
+        lastImportServerID = id
+        selectedToolIDs = []
+        if familyIdentities.contains(candidate.persistedServerIdentity) {
+            source = .server(candidate.persistedServerIdentity)
+        } else {
+            lastImportServerIdentity = candidate.persistedServerIdentity
+            source = .candidate(id)
+        }
+    }
+
+    /// Removes the server from MacRemote's list; the rescan that follows
+    /// removes its tools unless another app lists it. Errors stay on its page.
+    private func performServerRemoval(_ request: ServerRemovalRequest) {
+        if let error = appModel.removeAddedMCPServer(candidateID: request.candidateID) {
+            rowErrors["remove.\(request.candidateID)"] = error
+        } else {
+            rowErrors["remove.\(request.candidateID)"] = nil
+            source = .allMCP
+        }
+    }
+
     /// Opening an HTTP server's page checks it once, so the page reports a
     /// live state instead of waiting for Refresh. Never repeats for a server
     /// already checked, and never touches stdio servers.
@@ -1825,9 +1917,17 @@ struct ToolsView: View {
         )
     }
 
+    private var serverRemovalDialogPresented: Binding<Bool> {
+        Binding(
+            get: { serverPendingRemoval != nil },
+            set: { if !$0 { serverPendingRemoval = nil } }
+        )
+    }
+
     static func sourceTitle(_ source: String) -> String {
         switch source {
         case FirstPartyMCPProviderCatalog.discoverySource: "Federico Viticci"
+        case AddedMCPServers.source: "Added by You"
         case "claude_extension": "Claude Extension"
         case "claude_runtime": "Claude Runtime"
         case "claude_desktop": "Claude Desktop"

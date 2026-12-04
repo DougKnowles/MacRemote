@@ -5,8 +5,9 @@
 MacRemote is a macOS app that exposes a small, user-approved set of local Mac
 tools to remote MCP clients. Its primary surfaces are a native SwiftUI
 configuration app, a loopback-only MCP HTTP server, a command runner, an OAuth
-authorization flow, and an app-managed Cloudflare Tunnel integration. Local and
-the app-managed Cloudflare public link are the product connection paths.
+authorization flow, and an app-managed Cloudflare Tunnel integration. Local,
+the app-managed Cloudflare public link, and sharing on the owner's tailnet
+through Tailscale Serve (D93, off by default) are the product connection paths.
 
 The most sensitive asset is the local Mac user session. A successful compromise
 could run local commands, read local data, manipulate local apps through exposed
@@ -21,6 +22,8 @@ Trusted actors:
 - the local Mac user operating the app;
 - the app code and bundled helper code after local installation;
 - Cloudflare Tunnel as a transport provider, when configured by the user;
+- Tailscale Serve as a transport provider on the owner's tailnet, when the
+  owner turns on Share on Your Tailnet;
 - the selected remote MCP client only after MacRemote validates its credential.
   OAuth modes additionally require host approval before token issuance.
 
@@ -38,6 +41,13 @@ Core boundaries:
 
 - public internet to Cloudflare Tunnel;
 - Cloudflare Tunnel to `127.0.0.1:<port>`;
+- devices on the owner's tailnet to Tailscale Serve on this Mac, and Serve to
+  `127.0.0.1:<port>`; a tailnet device is still an untrusted caller until it
+  signs in, and any header it sends except the `X-Forwarded-For` that Serve
+  sets (`CF-Connecting-IP` included) is caller-controlled;
+- the `tailscale` command (at a fixed path, with an exact argument list) to
+  Tailscale's serve configuration, which MacRemote reads and never changes
+  beyond its own foreground mount on port 7443;
 - Cloudflare's release CDN to the MacRemote-owned helper directory
   (`~/Library/Application Support/MacRemote/CloudflaredHelper/`), and from that
   directory to a launched process;
@@ -120,7 +130,8 @@ Modern discovery begins with authenticated `server/discover`; cacheable
 discovery/list/read results have zero TTL and private scope, complete results
 identify their type, and namespaced server information is rebuilt from the
 canonical request base. That base comes from a host the app already knows
-(loopback, or the public link's host), so a caller-chosen `Host` or
+(loopback, the public link's host, or the tailnet address's host and port
+while Serve shares it), so a caller-chosen `Host` or
 forwarded-host header cannot manufacture icon or website origins; a request
 for any other host is refused with `421`.
 
@@ -457,8 +468,10 @@ result with `isError: true` and a machine-readable `reason`; JSON-RPC errors are
 reserved for malformed envelopes and unknown methods/tools.
 
 Unauthenticated public requests are limited per caller address, taken from
-Cloudflare's `CF-Connecting-IP`, with a ceiling for all callers together that
-is eight times higher. A single shared bucket would let one stranger lock every
+Cloudflare's `CF-Connecting-IP` on the public link and from the
+`X-Forwarded-For` that Tailscale Serve sets on the tailnet address (never
+`CF-Connecting-IP` there, since Serve passes it through from the caller), with
+a ceiling for all callers together that is eight times higher. A single shared bucket would let one stranger lock every
 legitimate app out of sign-in and token refresh. The server holds at most 96
 connections and gives a client 30 seconds to send a complete request, so idle
 sockets cannot use up its file descriptors. One app can keep 4 calls waiting
@@ -921,6 +934,8 @@ Critical:
 - arbitrary shell command execution through a remote MCP call;
 - token issuance without host-side approval;
 - public tunnel exposing anything beyond the MacRemote MCP server;
+- the tailnet address reachable from the public internet (Funnel on its port,
+  or a `--bg` mount that outlives MacRemote);
 - auth bypass allowing leaked URL holders to call exposed tools;
 - launching a downloaded helper binary that did not pass its pinned digest,
   size, and Developer ID team verification, or launching one from a path
@@ -1009,7 +1024,10 @@ Medium:
 - a bridged server's question approving anything, appearing in the Approval
   window, or reaching an app other than the caller; a `requestState` that works
   twice, for another app, tool, or arguments, or after it expires;
-- the Cloudflare helper still running after MacRemote quit or crashed;
+- the Cloudflare helper or Tailscale Serve still running after MacRemote quit
+  or crashed, or Serve forwarding to the server's port after the listener
+  closed;
+- MacRemote replacing or removing a Tailscale Serve mount it did not create;
 - weak or predictable instance identifiers;
 - incomplete audit records that prevent the user from understanding which client
   called which tool;

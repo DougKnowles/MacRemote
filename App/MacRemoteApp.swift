@@ -141,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let alert = NSAlert()
         alert.messageText = "Stop sharing and quit?"
-        alert.informativeText = "Your public link stops working the moment MacRemote quits."
+        alert.informativeText = appModel.quitWhileSharingMessage
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
@@ -149,8 +149,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Every quit path ends here, including the ones that skip the
-    /// confirmation. Cloudflare's helper is a separate process: left running,
-    /// it would keep the public address connected to a port nothing owns.
+    /// confirmation. Cloudflare's helper and Tailscale Serve are separate
+    /// processes: left running, either would keep an address connected to a
+    /// port nothing owns.
     /// A death that never reaches this method is covered by `HelperTether`.
     func applicationWillTerminate(_ notification: Notification) {
         appModel.prepareForConfirmedQuit()
@@ -244,6 +245,15 @@ struct MacRemoteCommands: Commands {
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
             .disabled(appModel.currentPublicMCPURL == nil)
+
+            Divider()
+
+            // SPEC D93: turning it on opens Connection's confirmation.
+            Toggle("Share on Tailnet", isOn: Binding(
+                get: { appModel.isTailnetSharingEnabled },
+                set: { appModel.requestTailnetSharing($0) }
+            ))
+            .disabled(!appModel.isTailscaleInstalled && !appModel.isTailnetSharingEnabled)
         }
 
         CommandGroup(replacing: .newItem) {

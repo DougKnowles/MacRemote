@@ -37,13 +37,17 @@ The idea is simple: your Mac, your rules. You choose every tool an app can see. 
   support can read them too.
 - **Brings your existing MCP servers along.** MacRemote can import the MCP
   servers you've already set up for Claude Desktop, Claude Code, Codex, Cursor,
-  VS Code, and others, and share them from one place.
+  VS Code, and others, and share them from one place. You can also add a
+  server in MacRemote itself, by its command or its address on your Mac.
 - **Moves files, carefully.** Built-in File Transfer tools can list, find,
   read, write, edit, receive, and download files, but only in the folders you
   allow.
 - **Goes public in a minute.** An **Instant Link** gives you a temporary
   address with no account. **Your Domain** gives you a stable address on a
   domain you own through Cloudflare.
+- **Or stays on your tailnet.** If you use Tailscale, **Share on Your
+  Tailnet** gives your own devices an address that nothing outside your
+  tailnet can reach.
 - **Looks good in chat, if you want it to.** Apps that support MCP Apps can
   show results as cards; turn them on for all tools or only some. Every app
   also gets the result as text and structured data.
@@ -67,13 +71,13 @@ MacRemote is not a remote shell, and that's on purpose.
   invisible characters included, before anything runs. You can choose
   **Always Allow** for one app and one tool when you trust it.
 - **The server stays on your Mac.** MacRemote listens only on this Mac.
-  Cloudflare carries requests to it, but MacRemote checks every sign-in
-  itself.
+  Cloudflare or Tailscale carries requests to it, but MacRemote checks every
+  sign-in itself.
 - **Secrets stay put.** SSH keys, cloud credentials, Keychains, and other
   protected locations are never reachable through File Transfer, even if you
   allow the whole Mac.
 - **You can pull the plug anytime.** Sign out one app or all of them, or stop
-  the public link. Quitting MacRemote always stops it too.
+  the public link or tailnet sharing. Quitting MacRemote always stops both.
 
 The full design is in [Architecture and Security](docs/ARCHITECTURE_SECURITY.md)
 and the [Threat Model](docs/THREAT_MODEL.md).
@@ -85,7 +89,7 @@ ChatGPT or Claude), and at least one tool to share. You don't need Xcode,
 Homebrew, or a Cloudflare account. MacRemote installs and verifies the one
 helper it needs by itself.
 
-1. **Download it.** Get `MacRemote-1.2.1-macos-universal2.zip` from the
+1. **Download it.** Get `MacRemote-1.3-macos-universal2.zip` from the
    [latest release](https://github.com/viticci/MacRemote/releases) on GitHub.
 2. **Install it.** Unzip it, move **MacRemote** to Applications, and open it.
    It's signed and notarized by Apple, so it opens like any other app.

@@ -102,6 +102,34 @@ setting is tied to the address you confirmed: after you change the domain, turn
 it off and on again. New apps still need your approval, and tools that ask
 first still ask.
 
+### Only your devices: Your Tailnet
+
+If you use [Tailscale](https://tailscale.com), MacRemote can share itself on
+your tailnet instead of, or as well as, a public link. Only devices on your
+tailnet can reach it. Nothing is public.
+
+1. Install Tailscale on this Mac and sign in. In the Tailscale admin console,
+   turn on MagicDNS and HTTPS certificates for your tailnet.
+2. On **Connection**, open the **Tailnet** card and turn on **Share on Your
+   Tailnet**, or choose **Server › Share on Tailnet**. MacRemote asks once.
+3. When the local server runs, the card shows the address:
+   `https://<your-mac>.<your-tailnet>.ts.net:7443/mcp`. It also shows the
+   commands that connect Claude Code or Codex on another Mac.
+
+Apps still sign in with a six-digit code, and you approve each one on this
+Mac, just as with the public link.
+
+- MacRemote uses Tailscale Serve, never Funnel, on port 7443. Funnel can't
+  publish that port, so the address can't become public by accident.
+- The address stops working when you turn the switch off, stop the server, or
+  quit MacRemote. If MacRemote crashes, its address goes away too. The switch
+  stays on, so sharing starts again with the server.
+- MacRemote never changes other Tailscale Serve or Funnel settings. If
+  something else already uses port 7443 on this Mac's tailnet address, the
+  card says so and MacRemote leaves it alone.
+- When something is missing, the card says what and offers a fix, such as
+  **Download Tailscale**, **Open Tailscale Admin**, or **Try Again**.
+
 ### Menu bar only
 
 To keep MacRemote out of the Dock, turn off **Show Dock icon** in **Settings ›
@@ -562,6 +590,24 @@ All**.
   window, and a tool that asks first is still approved on your Mac.
 - A server that runs long calls as tasks of its own works too: MacRemote
   waits for the task to finish.
+
+#### Add a server yourself
+
+To share a local MCP server that no other app lists, choose **Add MCP Server…**
+from the Add menu in **Tools** or on the **All MCP Servers** page.
+
+- **Command:** type the command from the server's instructions, such as
+  `npx -y @modelcontextprotocol/server-memory`, and any environment variables
+  as `NAME=value` lines. MacRemote runs it exactly as typed, with no shell, so
+  `~` and `$NAME` stay as typed. The sheet shows each part before you add it.
+- **Address:** a server that is already running on this Mac, at `127.0.0.1`,
+  `localhost`, or `[::1]`. MacRemote refuses any other host.
+
+**Add Server** saves the server in MacRemote's own list, which only your
+account can read, then imports and shares its tools, as **Import** does. Its
+page shows **Added by You**. To remove it, choose **Remove Server…** from the
+More menu on its page; its tools go too, unless another app lists the same
+server.
 
 Federico Viticci's CLIs that ship their own MCP server (RemCTL, NotesCTL,
 MailCTL, PhotoCTL, and MusicCTL) are found the same way when installed, and

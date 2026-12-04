@@ -1290,7 +1290,7 @@ struct HelperTetherTests {
     @Test func tetherLeavesWhenTheHelperExitsFirst() async throws {
         let app = try sleeper("30")
         defer { app.terminate() }
-        let helper = try sleeper("0.2")
+        let helper = try sleeper("1")
 
         let appPID = app.processIdentifier
         let helperPID = helper.processIdentifier

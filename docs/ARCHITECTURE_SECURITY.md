@@ -2,16 +2,19 @@
 
 ## Product Decision
 
-MacRemote has two connection paths:
+MacRemote has three connection paths:
 
 - **Local server:** the app exposes one MCP Streamable HTTP endpoint on
   `127.0.0.1`. Local clients on the Mac can connect directly.
 - **App-managed public link:** Cloudflare Tunnel forwards one public HTTPS
   hostname to that loopback server for ChatGPT, Anthropic, and other remote MCP
   clients.
+- **Tailnet sharing (D93):** while the owner turns it on, Tailscale Serve
+  forwards `https://<this-mac>.<tailnet>.ts.net:7443` to the same loopback
+  server, for devices on the owner's tailnet only. Nothing is public.
 
-Those are the product. There is no third transport mode and no separate
-transport helper for the user to install or operate.
+Those are the product. There is no fourth transport mode, and the app runs each
+remote path's helper itself: the user never operates a tunnel by hand.
 
 Authentication is independent of transport. One method is the product default;
 the other two are advanced options a user selects explicitly:
@@ -33,8 +36,8 @@ Choosing which app to connect never chooses a method. The app picker only
 switches the setup instructions shown; it does not write the sign-in
 configuration and does not mint a credential.
 
-The tunnel carries requests; it never replaces MacRemote authentication,
-approval, or tool policy.
+The tunnel and Tailscale Serve carry requests; neither replaces MacRemote
+authentication, approval, or tool policy.
 
 MacRemote implements MCP and MCP Apps directly in Swift. Standard fields are
 primary. Compatibility aliases are additive, and their presence does not mean
@@ -59,13 +62,15 @@ surface. The design therefore requires:
 The principal boundaries are:
 
 - public internet → Cloudflare edge → loopback MCP server;
+- owner's tailnet → Tailscale Serve on this Mac → loopback MCP server;
 - local or remote MCP client → MacRemote authentication and authorization;
 - authenticated `tools/call` → Mac-side approval policy;
 - approved call → process, native, or imported MCP backend;
 - public capability URL → artifact storage;
 - app UI → persisted tools, grants, and secrets.
 
-Cloudflare is a transport provider, not an authorization authority. A local
+Cloudflare and Tailscale are transport providers, not authorization
+authorities. A local
 process is also untrusted until it presents a valid MacRemote credential.
 
 ## Runtime Components
@@ -137,8 +142,13 @@ Public unauthenticated requests are rate limited in memory
 (`PublicRequestRateLimiter`) before they can create registrations, sign-in
 requests, or approval prompts. Each kind of request (health, metadata,
 registration, authorization, authorization status, token, unauthorized MCP,
-artifact, upload) has a limit per minute for one caller. The caller is the address
-Cloudflare reports in `CF-Connecting-IP`. All callers together share a ceiling
+artifact, upload) has a limit per minute for one caller. On the public link the
+caller is the address Cloudflare reports in `CF-Connecting-IP`, an IPv6 address
+counted by its /64. On the tailnet address it is the last address in
+`X-Forwarded-For`, which Tailscale Serve sets, taken whole because every
+tailnet IPv6 address shares one /48; `CF-Connecting-IP` is never read there,
+because Serve passes it through as the caller sent it. The same caller is
+recorded on a sign-in request. All callers together share a ceiling
 eight times the per-caller limit, so one stranger cannot use up the allowance of
 every legitimate app. Loopback requests are outside this limiter.
 
@@ -153,14 +163,16 @@ for approval.
 
 The server answers only for hosts it serves. A request's `Host` must be this
 Mac's loopback address with the server's port (`127.0.0.1`, `localhost`, or
-`[::1]`), or the public link's host while the link is up. `TunnelService`
-reports that host; `LocalMCPServer` asks for it on every request. Any other
+`[::1]`), the public link's host while the link is up, or the tailnet address's
+host and port (`<name>.<tailnet>.ts.net:7443`, exactly) while Tailscale Serve
+shares the server. `TunnelService` and `TailnetService` report those hosts;
+`LocalMCPServer` asks for them on every request. Any other
 `Host`, or none, gets `421 Misdirected Request` before routing. This stops a
 web page that points its own host name at `127.0.0.1` (DNS rebinding) from
 talking to the server under that name. The request base, and with it the OAuth
 issuer and resource, is built from the known host, never from a header.
-Cloudflare's helper passes the caller's `Host` through unchanged, so
-`X-Forwarded-Host` is not read at all.
+Cloudflare's helper and Tailscale Serve pass the caller's `Host` through
+unchanged, so `X-Forwarded-Host` is not read at all.
 
 Browser CORS reflects only exact allowed origins and always adds `Vary: Origin`.
 The allowed set is the canonical request base, active local origins, and the
@@ -282,6 +294,64 @@ disabled only for the exact MacRemote hostname because it otherwise rejects
 legitimate non-browser MCP traffic before MacRemote can authenticate it. This
 Cloudflare rule is not a security substitute for OAuth, Single Header, approval,
 or in-process rate limiting.
+
+### Tailnet sharing (Tailscale Serve)
+
+D93 adds one switch, **Share on Your Tailnet**, off by default and confirmed
+before it turns on. While it is on and the local server runs,
+`Services/TailnetService.swift` runs
+`tailscale serve --https=7443 http://127.0.0.1:<server port>` as MacRemote's
+own child process. The rules it follows, and why:
+
+- **Foreground only, never `--bg`.** Tailscale removes a foreground mount the
+  moment its process exits, even after SIGKILL, so the address lives exactly
+  as long as MacRemote wants it. A `--bg` mount is saved in Tailscale's
+  configuration and would outlive a crash.
+- **Never Funnel.** MacRemote never runs `tailscale funnel` or passes a Funnel
+  option. Port 7443 is one Funnel cannot publish (it publishes only 443, 8443,
+  and 10000), so even a Funnel turned on by hand cannot make this address
+  public. If Tailscale reports Funnel on for `<name>:7443` anyway, MacRemote
+  refuses to start, or stops.
+- **A port of its own, and refuse when it is taken.** Before starting,
+  MacRemote reads `tailscale serve status --json`. If anything uses port 7443
+  (a saved Web or TCP entry, or any foreground session, its own included), it
+  refuses and says so. It never replaces a mount and never runs
+  `serve reset`, so another app's Serve setup is never touched. Its own port
+  also keeps OAuth discovery at the root of the origin.
+- **Confirm the mount before claiming it.** The address is shown as running
+  only after serve status shows a foreground session sending `<name>:7443` `/`
+  to `http://127.0.0.1:<server port>`, with Funnel off, within about 10
+  seconds. Otherwise the child is stopped and the problem is shown.
+- **Check before start, fail closed.** Tailscale must be installed (at a fixed
+  path only), running with a DNS name, and that name must be in
+  `CertDomains`. An answer MacRemote can't read stops the start; it is never
+  read as "free".
+- **Supervise truthfully.** An unexpected exit, a mount that is gone at the
+  check about once a minute, a node that is no longer ready, or a changed name
+  restarts Serve with a wait that doubles up to 60 seconds; a failed start check is
+  retried every 30 seconds. The card shows each state as it is.
+- **Stop before the listener.** When the server stops, MacRemote stops Serve
+  (SIGTERM, then SIGKILL after 2 seconds) and waits for it to exit before the
+  listener closes, so Serve never forwards tailnet requests to a port another
+  process could take.
+- **Never outlive the app.** Every quit path stops it with a short, bounded
+  wait. Like Cloudflare's helper, the child has a `HelperTether` and a child
+  record (`tailnet-helper.json`, through `HelperChildRecord`), so a crash or
+  kill signal cannot leave it running, and the next launch stops one that
+  still matches the record.
+- **Run the command as infrastructure.** The Tailscale command is looked for
+  only at `/Applications/Tailscale.app/Contents/MacOS/Tailscale`,
+  `/opt/homebrew/bin/tailscale`, and `/usr/local/bin/tailscale`, and run with
+  an exact argument list, no shell, `TAILSCALE_BE_CLI=1` as its only
+  environment (the App Store app's executable acts as the command-line tool
+  only with it), no input, and an empty working folder. Status reads time out
+  after 8 seconds and are capped at 1 MiB, and their JSON is parsed into typed
+  values. The command is never a tool, a preset, or a search directory.
+- **Same protections as the public link.** Requests through Serve meet the
+  same sign-in, approval, tool policy, and rate limits. The server serves the
+  tailnet host only while Serve runs. The per-caller key is Serve's
+  `X-Forwarded-For`, and `CF-Connecting-IP` is untrusted on the tailnet
+  address.
 
 ## MCP Protocol Contract
 
@@ -1008,7 +1078,21 @@ not prove that an offline configured server was removed. Direct URLs,
 runtime-only Claude rows, and manual imports are not deletion evidence.
 
 The supported source set is explicit in `MCPConfigLocator`: known config files
-plus Claude Extension `manifest.json` files. MacRemote does not crawl general
+plus Claude Extension `manifest.json` files. One of those files is MacRemote's
+own list of servers the owner added in the app (D94,
+`~/Library/Application Support/MacRemote/mcp-servers.json`, source
+`macremote`). The scanner reads it like any other config, and it owns its
+servers like any other: a row there keeps a server's tools when another app
+drops it, and removing the row removes them unless another app still lists
+it. Only `AddedMCPServers` writes it, and only when the owner presses Add
+Server or confirms Remove Server…. It writes a new 0600 file and renames it
+into place, refuses a link or a file it cannot parse, and keeps entries it
+did not add. Environment values the owner types stay in that file; imported
+tools reference them by file and key path, so `tools.json` never holds them.
+The File Transfer tools cannot reach it, because MacRemote's Application
+Support folder is a protected location. Adding a server is the owner choosing
+it, so that one import starts it; a scan still never starts a command server.
+MacRemote does not crawl general
 Codex or Claude plugin registries. The one exception is the skills scanner
 (D84): `FoundSkillScanner` reads `SKILL.md` and `references/*.md` from
 `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`, and the newest version
@@ -1368,7 +1452,8 @@ render one.
 
 The shipped architecture includes:
 
-- local loopback MCP and the app-managed Cloudflare public link;
+- local loopback MCP, the app-managed Cloudflare public link, and optional
+  sharing on the owner's tailnet through Tailscale Serve (D93);
 - an optional managed Cloudflare helper: a build-pinned, checksum- and
   signature-verified download installed into an owner-only app-support directory,
   re-verified before every launch, preferred over an externally installed copy,

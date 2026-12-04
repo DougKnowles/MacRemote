@@ -1,11 +1,12 @@
 import Darwin
 import Foundation
 
-/// Stops Cloudflare's helper when the app dies without stopping it: a crash,
-/// Force Quit, or a kill signal. macOS cannot tie a child process's life to
-/// its parent's, so the app starts a second copy of its own executable in
-/// tether mode. That copy only waits. When the app exits, it stops the helper;
-/// when the helper exits first, it just exits.
+/// Stops a helper the app runs (Cloudflare's helper, or Tailscale Serve for
+/// the tailnet address) when the app dies without stopping it: a crash, Force
+/// Quit, or a kill signal. macOS cannot tie a child process's life to its
+/// parent's, so the app starts a second copy of its own executable in tether
+/// mode for each helper. That copy only waits. When the app exits, it stops
+/// the helper; when the helper exits first, it just exits.
 enum HelperTether {
     /// First argument of a tether process. `MacRemoteMain` checks for it
     /// before any app code runs.
@@ -75,7 +76,7 @@ enum HelperTether {
         // cannot belong to anything else. So the path check below stays true
         // for as long as this function may signal the helper.
         guard watchForExit(of: helperPID, on: queue) == .watching,
-              TunnelService.executablePath(ofProcess: helperPID) == helperPath else {
+              HelperChildRecord.executablePath(ofProcess: helperPID) == helperPath else {
             return .notWatching
         }
 

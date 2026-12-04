@@ -243,7 +243,7 @@ struct ApprovalCard: View {
                         .textSelection(.enabled)
                 }
                 .accessibilityElement(children: .combine)
-                Text("Approve only if your sign-in page shows this code. Anyone with your public link can ask to connect under any name. After approval the sign-in returns to \(request.redirectDestination).")
+                Text("Approve only if your sign-in page shows this code. Anyone who can reach MacRemote can ask to connect under any name. After approval the sign-in returns to \(request.redirectDestination).")
                     .font(TypeRamp.truthNote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

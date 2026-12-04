@@ -85,9 +85,11 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 | `ConnectionHero.swift` | **The one custom-glass component** (`GlassEffectContainer`); pure (`ConnectionHeroState`/`ConnectionHeroActions`/`isCompact`) so onboarding reuses it | §4.1 |
 | `ConnectionReadinessCard.swift` | Real five-row readiness card (`AppModel.connectionReadiness`); rows expandable in every state (D1) | §4.2 |
 | `ConnectionAddressCard.swift` | Instant Link / Your Domain, ordered sign-in (Wrangler or pasted token) → domain load → domain/subdomain → deploy flow, `DeployStageList`, AppKit-backed secure token field (AutoFill disabled for opaque API credentials); also **defines `CloudflaredHelperSetup`**, the shared managed-helper offer that `WelcomeView` reuses | §4.3 |
-| `ToolsView.swift` | The Tools page (D63): an `HStack` of the source column and one page per source; filter chips, Group By, category/source/capability sections, server sections with **Open**, the candidate tool preview, the All MCP Servers scan status, Scan, Add ▾. Multi-selection (D92): the keys and the bulk verbs act only on the selected tools drawn on the page (filter chip, search, open sections; `ToolMultiSelection.inView`), for one selected tool or many; the inspector still shows a lone selected tool whose row is out of view; a selected row's context menu offers **Share N Tools** / **Stop Sharing N Tools** / **Remove N Tools…**, ⌫ asks once, the "Remove N tools?" confirmation removes the set captured when it opened (`deleteUserTools(ids:)`), and ⌃⌘S / ⌘D / ⌘⏎ act only on a single selected tool | §5.1, D92 |
+| `ConnectionTailnetCard.swift` | `ConnectionTailnetTile` + `ConnectionTailnetCard` (D93): the **Share on Your Tailnet** switch, a state chip, the tailnet address with **Copy**, the **Connect from another Mac** commands, and each problem's sentence and fix; `tailnetSummaryLine` is shared by the tile and the collapsed card | §4.4 |
+| `ToolsView.swift` | The Tools page (D63): an `HStack` of the source column and one page per source; filter chips, Group By, category/source/capability sections, server sections with **Open**, the candidate tool preview, the All MCP Servers scan status, Scan, **Add MCP Server…** (D94), Add ▾ (Add from Library… / Add MCP Server… / Scan for MCP Servers), the Remove Server confirmation (`ServerRemovalRequest`). Multi-selection (D92): the keys and the bulk verbs act only on the selected tools drawn on the page (filter chip, search, open sections; `ToolMultiSelection.inView`), for one selected tool or many; the inspector still shows a lone selected tool whose row is out of view; a selected row's context menu offers **Share N Tools** / **Stop Sharing N Tools** / **Remove N Tools…**, ⌫ asks once, the "Remove N tools?" confirmation removes the set captured when it opened (`deleteUserTools(ids:)`), and ⌃⌘S / ⌘D / ⌘⏎ act only on a single selected tool | §5.1, D92 |
 | `ToolsSourceColumn.swift` | `ToolsSource` (persisted selection), the source list, `MCPServerStatus` (chip + column glyph per state) | §5.1, D63 |
-| `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, Share All, Import, endpoint, progress, errors | §5.1, D62/D63 |
+| `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, Share All, Import, endpoint, progress, errors; the More menu's **Remove Server…** on a server from MacRemote's own list (D94) | §5.1, D62/D63/D94 |
+| `AddMCPServerSheet.swift` | Add MCP Server (D94): Name, Command \| Address, the command preview (one chip per item from `AddedMCPServers.commandItems(from:)`), optional Environment lines, inline problems; **Add Server** calls `AppModel.addMCPServer(name:server:)` | §5.1, D94 |
 | `ToolInspector.swift` | `.inspector` — Overview; Definition owns the 1 s–24 h timeout; Permissions/Activity + Test/Duplicate/Remove. With several tools selected (D92): "N tools selected", the context menu's three verbs, and "M built-in tools can't be removed." when built-in tools are selected | §5.1, D92 |
 | `SkillsView.swift` | The Skills page (D90): a fixed 300 pt column (All / Shared / Not Shared / Issues chips; toolbar Sort By and source Filter menus, `SkillsSort` / `SkillsSource`; **My Skills** first: the folder row and its skills, then Built into MacRemote / From MCP Servers / Found on This Mac) and the detail: `MySkillsOverview` (folder header, trust note, cards, the no-folder and missing-folder states), `SkillEditor` for an owner skill, `SkillReader` (the editor read-only, over `skillPreview`) for any other, `SkillPreviewPane` for a refused bridged one. Also `NewSkillSheet`, `RenameSkillSheet`, the Move to Trash confirmation, and the folder picker | §5.1a, D90 |
 | `SkillViews.swift` | `SkillRowView` (name, `originDescription`, description, Not Shared / Can't Share, Edited dot, Share switch, refusal line) and `SkillPreviewPane` (D84's read-only view, now only for a refused bridged skill: origin, refusal or omission, description, address/size/file grid, each file's served text) | §5.1a, D84 |
@@ -149,8 +151,20 @@ Approval window, and onboarding alike.
   `AppDelegate.applicationShouldTerminate`, except for a quit that
   `QuitReason.isSessionEnding` (`Models/QuitReason.swift`) identifies as a
   logout, restart, or shutdown from the quit Apple event's `kAEQuitReason`
-  (D80). `prepareForConfirmedQuit()` stops the public link from
-  `applicationWillTerminate`, so every quit path stops Cloudflare's helper.
+  (D80). `prepareForConfirmedQuit()` stops the public link and Tailscale
+  Serve from `applicationWillTerminate`, so every quit path stops both
+  helpers. `shouldConfirmQuit` is true while either is live, and
+  `quitWhileSharingMessage` names each address that stops working.
+- Tailnet (D93): `isTailnetSharingEnabled` (the switch, saved as
+  `MacRemote.tailnet.enabled`), `tailnetStatus` (`TailnetStatus` in
+  `Models/RuntimeState.swift`), `tailnetMCPURL`, `isTailscaleInstalled`
+  (read at launch, on activation, and by `refreshTailscaleInstalled()`, never
+  while a view draws), `requestTailnetSharing(_:)` (on: opens Connection and
+  sets `tailnetConfirmationRequested`; off: stops at once),
+  `confirmTailnetSharing()`, and `retryTailnetSharing()`. Serve starts after
+  the server is running and stops before its listener: both server stop
+  paths chain `localServer.stop()` after `TailnetService.deactivate()`, and
+  `ensureLocalServerRunning()` already waits for that task.
 - Public link: `requestGoPublic()` and `startTunnel()` open the Address card
   instead of starting an Instant Link when Your Domain is the chosen address.
   `goPublicConfirmationMessage` is the confirmation body Connection and
@@ -395,8 +409,9 @@ existing secrets live).
 
 ## Product connection paths
 
-MacRemote has two product connection paths and one Connection state machine:
-Off → Local → Public.
+MacRemote has three product connection paths. The Connection state machine
+is Off → Local → Public; the tailnet address has its own switch and status
+beside it (D93).
 
 - **Local:** the MCP server binds to loopback for apps running on this Mac.
   Same-Mac apps may connect while the Connection surface says Local; remote
@@ -406,11 +421,17 @@ Off → Local → Public.
   method. ChatGPT's custom MCP server uses Dynamic OAuth with Dynamic Client
   Registration through the public `/authorize`, `/token`, and `/register`
   routes.
+- **Tailnet (D93):** while **Share on Your Tailnet** is on and the server runs,
+  `Services/TailnetService.swift` runs `tailscale serve --https=7443
+  http://127.0.0.1:<port>` in the foreground, so devices on the owner's
+  tailnet reach the same server at `https://<name>.<tailnet>.ts.net:7443/mcp`
+  with the same sign-in, approval, tool policy, and rate limits as the public
+  link.
 
-There is no third product path, connection profile, managed process, or fourth
-Connection state. The managed Cloudflare helper (below)
-is an implementation detail *of* the Public path — a binary MacRemote may install
-and launch — not a path, a mode, or a Connection state of its own.
+There is no fourth product path, connection profile, or Connection state.
+The managed Cloudflare helper (below) is an implementation detail *of* the
+Public path, and the Tailscale command is one *of* the Tailnet path: programs
+MacRemote launches, not paths, modes, or Connection states of their own.
 
 Dynamic registration supports public and confidential clients. Discovery
 advertises the supported token authentication methods; confidential clients bind
@@ -723,8 +744,10 @@ alone is not readiness, and the bounded startup timeout enters the existing
 watchdog retry path.
 
 `TunnelService` records the helper it starts (process ID, start time,
-executable path) in `tunnel-helper.json`. `stopHelperLeftByPreviousLaunch()`
+executable path) in `tunnel-helper.json` through `HelperChildRecord`
+(`Services/HelperChildRecord.swift`). `stopHelperLeftByPreviousLaunch()`
 stops a helper that still matches that record at the next launch.
+`TailnetService` keeps its own record, `tailnet-helper.json`, the same way.
 
 `Services/HelperTether.swift` stops the helper when the app dies without
 quitting (crash, Force Quit, kill signal). `TunnelService.startProcess` starts
@@ -737,6 +760,50 @@ executable is not the app.
 `firstPublicURL(in:)` reads an Instant Link's address from the helper's output.
 `CloudflaredManifest.earlierExecutableSHA256` lists the helper digests earlier
 releases installed, so those copies still verify.
+
+## Tailnet sharing (added 2026-12-04, D93)
+
+`Services/TailnetService.swift` owns Tailscale Serve. It is app
+infrastructure like Cloudflare's helper: the command is looked for only at
+`TailnetService.commandPaths` (the App Store app's executable first, then
+Homebrew's two paths), never in `ExecutableLocator.searchDirectories`, and is
+never a tool or preset.
+
+- **Commands.** Status reads (`tailscale status --json`, `tailscale serve
+  status --json`) run through `ProcessRunner(allowsStdoutSpooling: false)` with
+  `TAILSCALE_BE_CLI=1` as the only environment, standard input from
+  `/dev/null`, an empty working folder, an 8 second timeout, and a 1 MiB
+  output cap. The serve process itself is a `ServeProcess` (same environment
+  and folder) whose output is read with read(2) and poll(2), never
+  `availableData`.
+- **Parsing.** `TailscaleAnswer` holds the pure parsers the tests drive:
+  `node(fromStatus:)` gives the lowercased DNS name or a `TailnetProblem`
+  (`notConnected`, `noHTTPSCertificate`, `unreadableAnswer`);
+  `servePort(_:host:fromServeStatus:)` gives a `ServePortState` (`free`,
+  `funnel`, `used`, `proxying(target)`), or nil for an answer it can't read;
+  `startProblem(fromServeOutput:)` names why a start failed (`portInUse`,
+  `serveNotEnabled(link)`, `didNotStart(detail:)`).
+- **Lifecycle.** `activate(port:onStatus:onLog:)` starts a supervisor task (a
+  new call waits for the previous one to finish). It checks the node and the
+  port, launches `serve --https=7443 http://127.0.0.1:<port>`, attaches a
+  `HelperTether`, saves the child record, and reports `.running(url)` only
+  once serve status shows the mount, polling for up to 10 seconds. While it
+  runs it checks the process every half second and serve status about once a
+  minute; a loss restarts Serve after a wait that doubles up to 60 seconds.
+  A failed start check reports `.unavailable(problem)` and retries every 30
+  seconds, or at once on `retryNow()`. `deactivate()` cancels the supervisor
+  and returns after Serve has exited (SIGTERM, then SIGKILL after 2 seconds).
+  `stopForQuit(grace:)` does the same synchronously with a 1 second grace.
+  `servedHost()` returns `<name>:7443` while the serve process runs.
+- **Server.** `LocalMCPServer(tailnetHost:)` takes `servedHost()`. A request
+  whose Host is exactly that value is served with base
+  `https://<name>:7443`. Its per-caller key is the last entry of
+  `X-Forwarded-For` (`LocalMCPServer.tailnetCaller(forwardedFor:)`), never
+  `CF-Connecting-IP`; every other remote request keeps `publicCaller(address:)`.
+- **Tests.** `Tests/MacRemoteTests/TailnetServiceTests.swift` covers the
+  parsers and runs the lifecycle against a fake `tailscale` script;
+  `LocalMCPServerTests` covers the tailnet Host, its metadata, and its rate
+  limit.
 
 ## MCP Apps widget compatibility
 
@@ -1493,6 +1560,35 @@ their server; configured-but-offline servers are preserved.
   help/accessibility text says the count is new MCP servers to review and that
   nothing was imported automatically; it never becomes an approval escalation.
 - Tests: `Tests/MacRemoteTests/AutomaticDiscoveryTests.swift`.
+
+### Servers the owner adds in MacRemote (added 2026-12-04)
+
+Spec: DESIGN-SPEC D94, issue #17. The owner can add a command or an HTTP
+address on this Mac without editing another app's config.
+
+- List: `~/Library/Application Support/MacRemote/mcp-servers.json`, shaped
+  `{"mcpServers": {"<name>": {"command", "args", "env"?} | {"type": "http", "url"}}}`.
+  `MCPConfigLocator.addedServersFile(homeDirectory:)` names it and the scanner
+  reads it like any other JSON config, with source `macremote` ("Added by You").
+  Its env values become `.jsonFile` bindings, never literals in `tools.json`.
+- Writer: `Services/AddedMCPServers.swift` is the only code that writes the list.
+  `add(name:server:)` / `remove(names:)` keep unknown entries and keys, write a
+  temporary file at 0600 and rename it, refuse a symbolic link, and refuse to
+  overwrite a file they cannot read as JSON. Names are unique by the scanner's
+  slug. The static parsers check the sheet's input: `commandItems(from:)` splits
+  with quotes and backslashes and never expands `~` or `$NAME`,
+  `environment(from:)` reads `NAME=value` lines, and `address(from:)` accepts
+  http or https on `127.0.0.1`, `localhost`, or `[::1]`.
+- AppModel: `addedMCPServerList`, `addMCPServer(name:server:)` (refused during
+  a scan or when the command is not found; writes, rescans config only, then
+  imports with intent `.add`), `removeAddedMCPServer(candidateID:)` (removes the
+  rows behind that candidate, rescans, reconciles), and
+  `addedMCPServerCandidateID`, which `ToolsView` follows to the new page.
+  `macremote` is an ordinary owner: tools stay while another app's config still
+  lists the server and go when the last owner does.
+- Scanner fix: `isLoopbackMCPURL` now accepts `[::1]`, the form
+  `URLComponents.host` returns.
+- Tests: `Tests/MacRemoteTests/AddedMCPServersTests.swift`.
 
 ## File Transfer & artifacts (added 2026-07-05)
 

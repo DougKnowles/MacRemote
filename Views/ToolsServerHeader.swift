@@ -72,8 +72,10 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
         }
     }
 
+    /// Wraps instead of squeezing, so a narrow column never shortens a verb
+    /// to "…".
     private var actionsRow: some View {
-        HStack(spacing: Space.s2) {
+        FlowLayout(spacing: Space.s2, lineSpacing: Space.s2) {
             actions
         }
     }
@@ -81,7 +83,8 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
 
 /// The page of one imported MCP server: identity, status, and every verb
 /// that used to sit on the group row (Sign In, Refresh, Share All), plus
-/// inline progress and errors.
+/// inline progress and errors. Sign Out and Remove Server… sit in its More
+/// menu.
 struct ImportedServerHeader: View {
     @Environment(AppModel.self) private var appModel
 
@@ -91,6 +94,8 @@ struct ImportedServerHeader: View {
     let shareAllBinding: Binding<Bool>
     let signInAction: () -> Void
     let refreshAction: () -> Void
+    /// Set only for a server MacRemote's own list declares (D94).
+    let removeAction: (() -> Void)?
 
     var body: some View {
         ToolsPageHeader(
@@ -140,17 +145,23 @@ struct ImportedServerHeader: View {
                 .controlSize(.small)
                 .fixedSize()
 
-            if let candidate = server.candidate, status.kind == .signedIn {
+            if let candidate = server.candidate, status.kind == .signedIn || removeAction != nil {
                 Menu {
-                    Button("Sign Out", role: .destructive) {
-                        appModel.signOutOfMCPServer(candidateID: candidate.id)
+                    if status.kind == .signedIn {
+                        Button("Sign Out", role: .destructive) {
+                            appModel.signOutOfMCPServer(candidateID: candidate.id)
+                        }
+                    }
+                    if let removeAction {
+                        Button("Remove Server…", role: .destructive, action: removeAction)
+                            .disabled(appModel.localMCPWorkingServerID != nil)
                     }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
                 }
                 .labelStyle(.iconOnly)
                 .fixedSize()
-                .help("Sign out of \(server.name)")
+                .help(removeAction == nil ? "Sign out of \(server.name)" : "More actions for \(server.name)")
             }
         } notes: {
             ServerStatusNotes(status: status, serverName: server.name)
@@ -178,6 +189,8 @@ struct CandidateServerHeader: View {
     let importError: String?
     let signInAction: () -> Void
     let importAction: () -> Void
+    /// Set only for a server MacRemote's own list declares (D94).
+    let removeAction: (() -> Void)?
 
     var body: some View {
         ToolsPageHeader(
@@ -214,6 +227,18 @@ struct CandidateServerHeader: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(appModel.hasPendingFirstPartyImports || status.kind == .signingIn)
                     .help("Import this server's tools so apps can use them through MacRemote")
+            }
+
+            if let removeAction {
+                Menu {
+                    Button("Remove Server…", role: .destructive, action: removeAction)
+                        .disabled(appModel.localMCPWorkingServerID != nil)
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+                .labelStyle(.iconOnly)
+                .fixedSize()
+                .help("More actions for \(candidate.displayName)")
             }
         } notes: {
             ServerStatusNotes(status: status, serverName: candidate.displayName)

@@ -55,6 +55,9 @@ final class AppModel {
     var clientToolPermissionSnapshot: [String: Set<String>] = [:]
     var serverStatus: ServerStatus = .stopped
     var tunnelStatus: TunnelStatus = .stopped
+    /// Sharing on the tailnet (SPEC D93): what is true now. The switch is
+    /// `isTailnetSharingEnabled`.
+    private(set) var tailnetStatus: TailnetStatus = .off
     var localServerURL: URL?
     var instanceID: String
     var fullDiskAccessReport = FullDiskAccessReport()
@@ -115,6 +118,9 @@ final class AppModel {
     var mcpSignInErrorMessage: String?
     /// The HTTP server candidate a Tools page is checking on open.
     var localMCPCheckingServerID: String?
+    /// The candidate of a server the owner just added in MacRemote (D94).
+    /// The Tools page opens its page and clears this.
+    var addedMCPServerCandidateID: String?
     var cliScanState: CLIScanState = .idle
     var cliScanSourceFailures: [CLIScanSource: String] = [:]
     /// DL-11 scan memory: candidates, last-scan date, seen-set, fingerprints.
@@ -246,6 +252,15 @@ final class AppModel {
             userDefaults.set(warnBeforeQuitWhileSharing, forKey: Self.warnBeforeQuitWhileSharingKey)
         }
     }
+    /// The owner's Share on Your Tailnet switch (SPEC D93). Off by default.
+    /// While it is on, Tailscale Serve shares the local server whenever it
+    /// runs.
+    private(set) var isTailnetSharingEnabled: Bool
+    /// Turning the switch on asks first; Connection shows the question.
+    var tailnetConfirmationRequested = false
+    /// Whether the Tailscale command is on this Mac. Read at launch, on each
+    /// activation, and before the switch asks, never while a view draws.
+    private(set) var isTailscaleInstalled: Bool
     var isSetupChecklistEnabled: Bool {
         didSet {
             userDefaults.set(isSetupChecklistEnabled, forKey: Self.setupChecklistEnabledKey)
@@ -327,6 +342,7 @@ final class AppModel {
     private static let menuBarExtraEnabledKey = "MacRemote.menuBarExtraEnabled"
     private static let dockIconEnabledKey = "MacRemote.dockIconEnabled"
     private static let warnBeforeQuitWhileSharingKey = "MacRemote.warnBeforeQuitWhileSharing"
+    private static let tailnetSharingEnabledKey = "MacRemote.tailnet.enabled"
     private static let setupChecklistEnabledKey = "MacRemote.setupChecklistEnabled"
     private static let goPublicAtLaunchHostnameKey = "MacRemote.goPublicAtLaunch.hostname"
     private static let notificationPromptOfferedKey = "MacRemote.notificationPromptOffered"
@@ -339,6 +355,14 @@ final class AppModel {
     /// infrastructure, not a user tool).
     let cloudflaredManager: CloudflaredManager
     private let tunnelService: TunnelService
+    /// SPEC D93 — Tailscale Serve for the tailnet address. App
+    /// infrastructure like Cloudflare's helper, never a tool.
+    private let tailnetService: TailnetService
+    /// The port Tailscale Serve was asked to share, nil while it shares none.
+    @ObservationIgnored private var tailnetSharedPort: UInt16?
+    /// Goes up each time sharing starts or stops, so a status or Activity
+    /// line from an earlier run is dropped.
+    @ObservationIgnored private var tailnetGeneration = 0
     private var tunnelWatchdog: TunnelWatchdog!
     private let originHealthChecker = URLOriginHealthChecker()
     private var activeTunnelMode: ActiveTunnelMode = .none
@@ -434,6 +458,14 @@ final class AppModel {
                 .appendingPathComponent("tunnel-helper.json"),
             tetherExecutableURL: helperTetherExecutableURL
         )
+        self.tailnetService = TailnetService(
+            childRecord: HelperChildRecord(
+                url: toolStore.fileURL.deletingLastPathComponent().appendingPathComponent("tailnet-helper.json")
+            ),
+            tetherExecutableURL: helperTetherExecutableURL
+        )
+        self.isTailnetSharingEnabled = userDefaults.bool(forKey: Self.tailnetSharingEnabledKey)
+        self.isTailscaleInstalled = TailnetService.installedCommandPath() != nil
         self.cloudflareService = CloudflareService(executablePath: { name in
             name == "cloudflared"
                 ? helperManager.resolvedExecutablePath()
@@ -760,6 +792,10 @@ final class AppModel {
         if tunnelService.stopHelperLeftByPreviousLaunch() {
             appendLog(level: .warning, "Stopped a public link that was still running from a previous launch.")
         }
+        if tailnetService.stopHelperLeftByPreviousLaunch() {
+            appendLog(level: .warning, "Stopped a tailnet address that was still running from a previous launch.")
+        }
+        tailnetStatus = isTailnetSharingEnabled ? .waitingForServer : .off
         warnIfTunnelSupervisionWasInterrupted()
         configureUserNotificationsIfSupported()
         if userDefaults.bool(forKey: Self.fullDiskAccessRelaunchPendingKey) {
@@ -926,6 +962,7 @@ final class AppModel {
             toolSurfaceRuntime.update(tools: toolsToExpose)
             let runtime = toolSurfaceRuntime
             let tunnelService = tunnelService
+            let tailnetService = tailnetService
             // UserDefaults is documented thread-safe; the server only reads it.
             nonisolated(unsafe) let userDefaults = userDefaults
             let skillRegistry = skillRegistry
@@ -938,6 +975,11 @@ final class AppModel {
                 // link is up; the tunnel is the one place that knows it.
                 publicHost: {
                     tunnelService.publicHost()
+                },
+                // Likewise the tailnet address, only while Tailscale Serve
+                // shares this server (SPEC D93).
+                tailnetHost: {
+                    tailnetService.servedHost()
                 },
                 resultCardPreferences: {
                     ResultCardPreferences(userDefaults: userDefaults)
@@ -969,6 +1011,7 @@ final class AppModel {
             serverStatus = .running(url)
             tunnelStatus = tunnelService.status(localServerURL: url)
             appendLog(level: .info, "Local MCP server started on \(url.absoluteString).")
+            reconcileTailnetSharing()
             if let deployedPort, deployedPort != port {
                 appendLog(level: .warning, "Port \(deployedPort) is in use, so your domain must be deployed again before it can go public.")
             }
@@ -985,8 +1028,9 @@ final class AppModel {
         deactivateTunnelWatchdog()
         clearTunnelSupervision()
         tunnelService.stop()
+        let tailnetStopped = stopTailnetSharing()
         if let localServer {
-            localServerShutdownTask = localServer.stop()
+            localServerShutdownTask = Self.stop(localServer, after: tailnetStopped)
         }
         localServer = nil
         localServerURL = nil
@@ -2139,6 +2183,7 @@ final class AppModel {
                 // The refresh decides what an activation needs: a rescan when
                 // a config or CLI changed, or only a retry of a failed import.
                 self?.refreshLocalMCPDiscovery(trigger: .activation)
+                self?.refreshTailscaleInstalled()
             }
         }
     }
@@ -2549,6 +2594,92 @@ final class AppModel {
             return
         }
         runLocalMCPImport(candidateID: candidateID, intent: intent)
+    }
+
+    // MARK: Servers the owner added in MacRemote (D94)
+
+    /// MacRemote's own server list, in the home folder the scanner reads.
+    var addedMCPServerList: AddedMCPServers {
+        AddedMCPServers(homeDirectory: localMCPScanner.homeDirectory)
+    }
+
+    /// Adds a server to MacRemote's own list, rescans the configs, and
+    /// imports it with `.add`: the owner just chose this server, so starting
+    /// it is what they asked for. A failed import leaves it listed with its
+    /// error, like any other server. Returns why it was not added, or nil.
+    func addMCPServer(name: String, server: AddedMCPServers.Server) -> String? {
+        // A scan running now may have read the list already; adding after
+        // it finishes keeps the new row from being missed.
+        guard !localMCPScanState.isScanning else {
+            return "Wait for the scan to finish, then add the server."
+        }
+        if case .command(let items, _) = server, let executable = items.first,
+           !localMCPScanner.findsCommand(executable) {
+            return AddedMCPServers.Problem.commandNotFound(executable).localizedDescription
+        }
+        do {
+            try addedMCPServerList.add(name: name, server: server)
+        } catch {
+            return error.localizedDescription
+        }
+        appendLog(level: .info, "Added \(name) to MacRemote's server list.")
+        let scanner = localMCPScanner
+        Task {
+            guard let candidates = await rescanAfterAddedServerListChange() else { return }
+            guard let owner = scanner.addedServerCandidates().first(where: { $0.displayName == name })?.configurationOwners.first,
+                  let candidate = candidates.first(where: { $0.configurationOwners.contains(owner) }) else {
+                localMCPErrorMessage = "\(name) is in MacRemote's server list, but the scan didn't find it."
+                return
+            }
+            addedMCPServerCandidateID = candidate.id
+            importLocalMCPServer(candidateID: candidate.id, intent: .add)
+        }
+        return nil
+    }
+
+    /// Removes every row of MacRemote's own list that declares this server,
+    /// then rescans. Reconciliation removes its tools and their Always Allow
+    /// settings unless another app still lists it. Refused while any import
+    /// runs: the import may be this server's under another row (the same
+    /// command added twice), and finishing after the rescan would bring its
+    /// tools back. Returns why it was not removed, or nil.
+    func removeAddedMCPServer(candidateID: String) -> String? {
+        guard let candidate = localMCPScanState.candidate(id: candidateID) else {
+            return "Scan this Mac before removing that MCP server."
+        }
+        guard localMCPWorkingServerID == nil else {
+            return "Wait for the current import to finish, then remove \(candidate.displayName)."
+        }
+        let owners = Set(candidate.configurationOwners)
+        let names = localMCPScanner.addedServerCandidates()
+            .filter { $0.configurationOwners.contains(where: owners.contains) }
+            .map(\.displayName)
+        do {
+            try addedMCPServerList.remove(names: names)
+        } catch {
+            return error.localizedDescription
+        }
+        appendLog(level: .info, "Removed \(candidate.displayName) from MacRemote's server list.")
+        Task { await rescanAfterAddedServerListChange() }
+        return nil
+    }
+
+    /// The quiet refresh's config-only rescan, run right after MacRemote
+    /// changed its own list: no server is asked or started. Returns the
+    /// candidates it published, or nil when a manual scan started meanwhile
+    /// (that scan reads the list too and reconciles).
+    @discardableResult
+    private func rescanAfterAddedServerListChange() async -> [LocalMCPServerCandidate]? {
+        let scanner = localMCPScanner
+        let rawCandidates = await scanner.scan(includeRemote: false, probe: false, includeRuntimeSources: false)
+        let configuredCandidates = await scanner.configuredCandidatesForReconciliation()
+        guard !localMCPScanState.isScanning else { return nil }
+        reconcileImportedMCPTools(with: configuredCandidates)
+        let candidates = markMCPCandidatesWithNewFlags(rawCandidates, clearAllNew: false)
+        let now = Date()
+        localMCPScanState = .loaded(candidates, now)
+        persistMCPScanCacheQuiet(configSnapshot: scanner.configSnapshot(), date: now)
+        return candidates
     }
 
     private func runLocalMCPImport(candidateID: String, intent: MCPImportIntent) {
@@ -4901,6 +5032,124 @@ final class AppModel {
         )
     }
 
+    // MARK: - Tailnet sharing (SPEC D93)
+
+    /// The tailnet address apps connect to, while Tailscale Serve shares it.
+    var tailnetMCPURL: URL? {
+        if case .running(let url) = tailnetStatus { return url }
+        return nil
+    }
+
+    /// The card's switch and the Server menu item. Turning sharing on asks
+    /// first, on Connection; turning it off stops it at once.
+    func requestTailnetSharing(_ enabled: Bool) {
+        guard enabled else {
+            setTailnetSharing(false)
+            return
+        }
+        guard !isTailnetSharingEnabled else { return }
+        openMainWindow()
+        selection = .connection
+        tailnetConfirmationRequested = true
+    }
+
+    /// The owner chose Share on Tailnet in the confirmation.
+    func confirmTailnetSharing() {
+        setTailnetSharing(true)
+    }
+
+    /// Try Again on the card: checks Tailscale now instead of at the next
+    /// automatic retry.
+    func retryTailnetSharing() {
+        refreshTailscaleInstalled()
+        guard tailnetSharedPort != nil else { return }
+        // The supervisor keeps naming a problem between checks; the card
+        // shows the check it just asked for.
+        setTailnetStatus(.starting)
+        tailnetService.retryNow()
+    }
+
+    /// Reads whether the Tailscale command is on this Mac.
+    func refreshTailscaleInstalled() {
+        let installed = tailnetService.isInstalled()
+        if installed != isTailscaleInstalled {
+            isTailscaleInstalled = installed
+        }
+    }
+
+    private func setTailnetSharing(_ enabled: Bool) {
+        guard enabled != isTailnetSharingEnabled else { return }
+        isTailnetSharingEnabled = enabled
+        userDefaults.set(enabled, forKey: Self.tailnetSharingEnabledKey)
+        appendLog(level: .info, enabled ? "Turned on sharing on your tailnet." : "Turned off sharing on your tailnet.")
+        if enabled {
+            refreshTailscaleInstalled()
+        }
+        reconcileTailnetSharing()
+    }
+
+    /// Makes Tailscale Serve match the switch and the server: it shares the
+    /// server's port while both are on, and nothing otherwise.
+    private func reconcileTailnetSharing() {
+        let port = isTailnetSharingEnabled ? localServerURL?.port.flatMap { UInt16(exactly: $0) } : nil
+        guard let port else {
+            stopTailnetSharing()
+            setTailnetStatus(isTailnetSharingEnabled ? .waitingForServer : .off)
+            return
+        }
+        guard port != tailnetSharedPort else { return }
+        tailnetGeneration += 1
+        let generation = tailnetGeneration
+        tailnetSharedPort = port
+        setTailnetStatus(.starting)
+        tailnetService.activate(
+            port: port,
+            onStatus: { [weak self] status in
+                Task { @MainActor in
+                    guard let self, generation == self.tailnetGeneration else { return }
+                    self.setTailnetStatus(status)
+                }
+            },
+            onLog: { [weak self] level, message in
+                Task { @MainActor in
+                    guard let self, generation == self.tailnetGeneration else { return }
+                    self.appendLog(level: level, message)
+                }
+            }
+        )
+    }
+
+    /// Stops Tailscale Serve. The returned task ends once Serve has exited;
+    /// nil when nothing was shared.
+    @discardableResult
+    private func stopTailnetSharing() -> Task<Void, Never>? {
+        guard tailnetSharedPort != nil else { return nil }
+        if tailnetStatus.isRunning {
+            appendLog(level: .info, "MacRemote is no longer on your tailnet.")
+        }
+        tailnetGeneration += 1
+        tailnetSharedPort = nil
+        setTailnetStatus(isTailnetSharingEnabled ? .waitingForServer : .off)
+        return tailnetService.deactivate()
+    }
+
+    private func setTailnetStatus(_ status: TailnetStatus) {
+        if status != tailnetStatus {
+            tailnetStatus = status
+        }
+    }
+
+    /// Stops the server's listener, after Tailscale Serve has exited when it
+    /// was sharing the server: Serve never forwards tailnet requests to a
+    /// port that something else could take.
+    private static func stop(_ server: LocalMCPServer, after tailnetStopped: Task<Void, Never>?) -> Task<Void, Never> {
+        guard let tailnetStopped else { return server.stop() }
+        return Task {
+            await tailnetStopped.value
+            await server.stop().value
+        }
+    }
+
     // MARK: - Welcome & quit gate (spec §2.6)
 
     func completeWelcome() {
@@ -4908,13 +5157,29 @@ final class AppModel {
     }
 
     var shouldConfirmQuit: Bool {
-        warnBeforeQuitWhileSharing && tunnelStatus.isRunning
+        warnBeforeQuitWhileSharing && (tunnelStatus.isRunning || tailnetStatus.isRunning)
+    }
+
+    /// The quit warning's body: names each address that stops working.
+    var quitWhileSharingMessage: String {
+        switch (tunnelStatus.isRunning, tailnetStatus.isRunning) {
+        case (true, true):
+            return "Your public link and tailnet address stop working the moment MacRemote quits."
+        case (false, true):
+            return "Your tailnet address stops working the moment MacRemote quits."
+        default:
+            return "Your public link stops working the moment MacRemote quits."
+        }
     }
 
     /// The user confirmed "Stop sharing and quit": stop sharing deliberately so
     /// the next launch doesn't fire the interrupted-supervision crash warning.
+    /// Tailscale Serve gets a short, bounded wait to remove its address.
     func prepareForConfirmedQuit() {
         stopTunnel()
+        tailnetGeneration += 1
+        tailnetSharedPort = nil
+        tailnetService.stopForQuit()
     }
 
     // MARK: - Menu bar status (spec §2.5)
@@ -4927,7 +5192,7 @@ final class AppModel {
             return "● Public — \(url.host() ?? url.absoluteString)"
         }
         if serverStatus.isRunning {
-            return "● Local only"
+            return tailnetStatus.isRunning ? "● On your tailnet" : "● Local only"
         }
         return "○ Off"
     }
@@ -5798,8 +6063,9 @@ final class AppModel {
         deactivateTunnelWatchdog()
         clearTunnelSupervision()
         tunnelService.stop()
+        let tailnetStopped = stopTailnetSharing()
         if let localServer {
-            localServerShutdownTask = localServer.stop()
+            localServerShutdownTask = Self.stop(localServer, after: tailnetStopped)
         }
         localServer = nil
         localServerURL = nil

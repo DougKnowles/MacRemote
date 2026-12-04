@@ -10,6 +10,7 @@ struct ConnectionView: View {
 
     @SceneStorage("connection.readinessCollapsed") private var isReadinessCollapsed = false
     @SceneStorage("connection.addressCollapsed") private var isAddressCollapsed = true
+    @SceneStorage("connection.tailnetCollapsed") private var isTailnetCollapsed = true
 
     var body: some View {
         @Bindable var appModel = appModel
@@ -34,6 +35,9 @@ struct ConnectionView: View {
                         if !isAddressCollapsed {
                             ConnectionAddressCard(isCollapsed: $isAddressCollapsed)
                                 .id("connection.address")
+                        }
+                        if !isTailnetCollapsed {
+                            ConnectionTailnetCard(isCollapsed: $isTailnetCollapsed)
                         }
                         activityStrip
                     }
@@ -87,6 +91,15 @@ struct ConnectionView: View {
         } message: {
             Text(goPublicMessage)
         }
+        .alert("Share MacRemote on your tailnet?", isPresented: $appModel.tailnetConfirmationRequested) {
+            Button("Share on Tailnet") {
+                appModel.confirmTailnetSharing()
+                withAnimation(reduceMotion ? nil : .snappy) { isTailnetCollapsed = false }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Devices on your tailnet will be able to reach MacRemote. Nothing is public. Each app still signs in, and you approve it on this Mac.")
+        }
     }
 
     private func revealAddressSetup(using proxy: ScrollViewProxy) {
@@ -118,6 +131,11 @@ struct ConnectionView: View {
             if isAddressCollapsed {
                 ConnectionAddressTile {
                     withAnimation(reduceMotion ? nil : .snappy) { isAddressCollapsed = false }
+                }
+            }
+            if isTailnetCollapsed {
+                ConnectionTailnetTile {
+                    withAnimation(reduceMotion ? nil : .snappy) { isTailnetCollapsed = false }
                 }
             }
         }
@@ -159,7 +177,8 @@ struct ConnectionView: View {
             case .ready, .stopped, .unavailable:
                 return .local(
                     localURL: appModel.localServerURL?.absoluteString ?? "http://127.0.0.1",
-                    canGoPublic: appModel.tunnelStatus != .unavailable
+                    canGoPublic: appModel.tunnelStatus != .unavailable,
+                    onTailnet: appModel.tailnetStatus.isRunning
                 )
             }
         }
@@ -221,7 +240,7 @@ struct ConnectionView: View {
         case .off: line = "Off"
         case .zeroTools: line = "Off — add a tool to start"
         case .starting: line = "Starting"
-        case .local: line = "Local only"
+        case .local(_, _, let onTailnet): line = onTailnet ? "On your tailnet" : "Local only"
         case .publicPending: line = "Waiting for Cloudflare"
         case .publicRunning(let url, _): line = "Public — \(URL(string: url)?.host() ?? url)"
         case .partialFailure: line = "Server running · link stopped"

@@ -792,6 +792,23 @@ struct LocalMCPScanner: Sendable {
         )
     }
 
+    /// One candidate per row of MacRemote's own server list (D94), before
+    /// deduplication, so each carries the single owner that row declares.
+    /// AppModel matches these owners to find a row by name and back.
+    func addedServerCandidates() -> [LocalMCPServerCandidate] {
+        scanJSONMCPFile(
+            MCPConfigLocator.addedServersFile(homeDirectory: homeDirectory),
+            source: AddedMCPServers.source,
+            rootKey: "mcpServers"
+        )
+    }
+
+    /// True when a scan would find this command: a name found the usual way,
+    /// or an absolute path to an executable file.
+    func findsCommand(_ command: String) -> Bool {
+        resolvedCommandPath(command) != nil
+    }
+
     /// The first-party CLIs installed right now, each with the executable
     /// MacRemote would launch. Stats a few files; call it at a scan, a
     /// refresh, or when the Library opens, never from a view's body.
@@ -1878,18 +1895,20 @@ struct LocalMCPScanner: Sendable {
         return result
     }
 
-    private static func looksLikeHTTPURL(_ value: String) -> Bool {
+    static func looksLikeHTTPURL(_ value: String) -> Bool {
         guard let components = URLComponents(string: value) else {
             return false
         }
         return (components.scheme == "http" || components.scheme == "https") && components.host != nil
     }
 
-    private static func isLoopbackMCPURL(_ value: String) -> Bool {
-        guard let host = URLComponents(string: value)?.host else {
+    /// True for an address on this Mac. Foundation keeps the brackets around
+    /// an IPv6 host, so `http://[::1]:8000` has the host `[::1]`.
+    static func isLoopbackMCPURL(_ value: String) -> Bool {
+        guard let host = URLComponents(string: value)?.host?.lowercased() else {
             return false
         }
-        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
     }
 
     static func isSecretLikeURLSegment(_ segment: String) -> Bool {
@@ -1916,7 +1935,7 @@ struct LocalMCPScanner: Sendable {
             || value.range(of: longToken, options: .regularExpression) != nil
     }
 
-    private static func stableSlug(_ value: String) -> String {
+    static func stableSlug(_ value: String) -> String {
         let slug = value
             .lowercased()
             .replacingOccurrences(of: #"[^a-z0-9_]+"#, with: "_", options: .regularExpression)

@@ -53,6 +53,68 @@ enum TunnelStatus: Equatable, Sendable {
     }
 }
 
+/// Sharing on the owner's tailnet with Tailscale Serve (SPEC D93). The
+/// switch is the owner's; this is what is true now.
+enum TailnetStatus: Equatable, Sendable {
+    /// The switch is off.
+    case off
+    /// The switch is on and the local server is not running.
+    case waitingForServer
+    case starting
+    /// Serve showed the mount; the value is the address apps use.
+    case running(URL)
+    /// The address stopped working and is starting again.
+    case reconnecting(attempt: Int)
+    /// The last start check failed; it runs again about every 30 seconds.
+    case unavailable(TailnetProblem)
+
+    var isRunning: Bool {
+        if case .running = self { true } else { false }
+    }
+}
+
+/// Why sharing on the tailnet can't run (SPEC D93). Each case is one
+/// sentence and one fix on the Tailnet card.
+enum TailnetProblem: Error, Equatable, Sendable {
+    case notInstalled
+    case notConnected
+    case noHTTPSCertificate
+    /// Something on this Mac already uses port 7443. MacRemote never
+    /// replaces it.
+    case portInUse
+    /// Funnel is on for port 7443, which would make the address public.
+    case funnelOn
+    /// Tailscale's answer was not in a shape MacRemote knows.
+    case unreadableAnswer
+    /// Serve is not turned on for the tailnet. Carries the link Tailscale
+    /// printed, when it printed one.
+    case serveNotEnabled(URL?)
+    /// The serve process never showed its mount. Carries Tailscale's last
+    /// line, when it printed one.
+    case didNotStart(detail: String?)
+
+    var message: String {
+        switch self {
+        case .notInstalled:
+            "Tailscale isn't installed on this Mac."
+        case .notConnected:
+            "Tailscale isn't connected. Open Tailscale and sign in."
+        case .noHTTPSCertificate:
+            "Your tailnet doesn't have HTTPS certificates. Turn on MagicDNS and HTTPS Certificates on the DNS page of the Tailscale admin console."
+        case .portInUse:
+            "Port 7443 is already in use on this Mac's tailnet address, so MacRemote left it alone."
+        case .funnelOn:
+            "Funnel is on for port 7443, which would make the address public, so MacRemote didn't start."
+        case .unreadableAnswer:
+            "MacRemote couldn't read Tailscale's answer, so it didn't start."
+        case .serveNotEnabled:
+            "Tailscale Serve isn't turned on for your tailnet. Turn it on in the Tailscale admin console."
+        case .didNotStart:
+            "Tailscale didn't confirm the tailnet address."
+        }
+    }
+}
+
 enum CloudflareCustomDomainFailure: Equatable, Sendable {
     case loadingDomains(message: String, technicalDetail: String? = nil)
     case preparingLocalServer(String)

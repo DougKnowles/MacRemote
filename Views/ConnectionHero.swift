@@ -11,7 +11,9 @@ enum ConnectionHeroState: Equatable {
     case starting
     /// `canGoPublic` is false while cloudflared is missing; the Address card
     /// carries the remedy banner (SPEC §4.1 `unavailable` row).
-    case local(localURL: String, canGoPublic: Bool)
+    /// `onTailnet` is true while Tailscale Serve shares the server (D93),
+    /// so the status no longer says "Local only".
+    case local(localURL: String, canGoPublic: Bool, onTailnet: Bool = false)
     /// Tunnel starting — "Waiting for Cloudflare…".
     case publicPending
     /// Public link live. `captions` = provider/mode line + forwards-only line (TU-2).
@@ -223,7 +225,7 @@ struct ConnectionHero: View {
                     .buttonStyle(.glassProminent)
             case .starting:
                 EmptyView()
-            case .local(_, let canGoPublic):
+            case .local(_, let canGoPublic, _):
                 Button("Stop Server", action: actions.stopServer)
                     .buttonStyle(.glass)
                 Button("Go Public…", action: actions.goPublic)
@@ -268,7 +270,7 @@ struct ConnectionHero: View {
         case .off: "Off"
         case .zeroTools: "Add a tool to start"
         case .starting: "Starting"
-        case .local: "Local only"
+        case .local(_, _, let onTailnet): onTailnet ? "On your tailnet" : "Local only"
         case .publicPending: "Waiting for Cloudflare…"
         case .publicRunning: "Public"
         case .partialFailure: "Server running · link stopped"
@@ -289,7 +291,7 @@ struct ConnectionHero: View {
 
     private var urlText: String? {
         switch state {
-        case .local(let localURL, _): localURL
+        case .local(let localURL, _, _): localURL
         case .publicRunning(let url, _): url
         default: nil
         }
@@ -317,7 +319,7 @@ struct ConnectionHero: View {
 
     private var captions: [String] {
         switch state {
-        case .local: ["Only on this Mac"]
+        case .local(_, _, let onTailnet): [onTailnet ? "Also shared on your tailnet" : "Only on this Mac"]
         case .publicRunning(_, let captions): captions
         default: []
         }

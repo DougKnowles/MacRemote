@@ -770,7 +770,8 @@ struct WelcomeView: View {
             case .stopped, .ready, .unavailable:
                 return .local(
                     localURL: appModel.localServerURL?.absoluteString ?? "",
-                    canGoPublic: appModel.tunnelStatus != .unavailable
+                    canGoPublic: appModel.tunnelStatus != .unavailable,
+                    onTailnet: appModel.tailnetStatus.isRunning
                 )
             }
         }

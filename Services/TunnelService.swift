@@ -103,7 +103,7 @@ final class TunnelService: @unchecked Sendable {
 
     /// Where the running helper's process ID is recorded, so a helper that
     /// outlived the app (a crash, a forced quit) can be stopped at next launch.
-    private let childRecordURL: URL?
+    private let childRecord: HelperChildRecord?
 
     /// The app's own executable, which can run as a `HelperTether`. Nil in
     /// tests, where the running executable is not the app.
@@ -132,57 +132,22 @@ final class TunnelService: @unchecked Sendable {
     ) {
         self.resolver = resolver
         self.namedStartupTimeout = namedStartupTimeout
-        self.childRecordURL = childRecordURL
+        self.childRecord = childRecordURL.map(HelperChildRecord.init(url:))
         self.tetherExecutableURL = tetherExecutableURL
         self.readyConnections = readyConnections
     }
 
     // MARK: - Helper left running by a previous launch
 
-    private struct ChildRecord: Codable {
-        let pid: Int32
-        let startSeconds: UInt64
-        let executablePath: String
-    }
-
     /// Stops the helper a previous launch started and never stopped. The
     /// tether normally stops it the moment the app dies; this covers a tether
     /// that died with the app. Without it, the public address would stay
-    /// connected to a local port the app no longer owns. The process is matched by ID, start time, and
-    /// executable, so an unrelated process that reused the ID is left alone,
-    /// and so is any tunnel the owner runs themselves. Returns true when a
-    /// leftover helper was stopped.
+    /// connected to a local port the app no longer owns. Any tunnel the owner
+    /// runs themselves is left alone (`HelperChildRecord.stopLeftover`).
+    /// Returns true when a leftover helper was stopped.
     @discardableResult
     func stopHelperLeftByPreviousLaunch() -> Bool {
-        guard let childRecordURL,
-              let data = try? Data(contentsOf: childRecordURL),
-              let record = try? JSONDecoder().decode(ChildRecord.self, from: data) else {
-            return false
-        }
-        try? FileManager.default.removeItem(at: childRecordURL)
-        guard record.pid != ProcessInfo.processInfo.processIdentifier,
-              Self.startSeconds(ofProcess: record.pid) == record.startSeconds,
-              Self.executablePath(ofProcess: record.pid) == record.executablePath else {
-            return false
-        }
-        return kill(record.pid, SIGTERM) == 0
-    }
-
-    private func recordChild(_ process: Process, executablePath: String) {
-        guard let childRecordURL,
-              let startSeconds = Self.startSeconds(ofProcess: process.processIdentifier),
-              let data = try? JSONEncoder().encode(ChildRecord(
-                  pid: process.processIdentifier,
-                  startSeconds: startSeconds,
-                  executablePath: Self.executablePath(ofProcess: process.processIdentifier) ?? executablePath
-              )) else {
-            return
-        }
-        try? FileManager.default.createDirectory(
-            at: childRecordURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try? data.write(to: childRecordURL, options: .atomic)
+        childRecord?.stopLeftover() ?? false
     }
 
     /// Makes sure the helper stops if the app dies without stopping it.
@@ -191,28 +156,9 @@ final class TunnelService: @unchecked Sendable {
         let tether = HelperTether.attach(
             executable: tetherExecutableURL,
             helperPID: process.processIdentifier,
-            helperPath: Self.executablePath(ofProcess: process.processIdentifier) ?? executablePath
+            helperPath: HelperChildRecord.executablePath(ofProcess: process.processIdentifier) ?? executablePath
         )
         lock.withLock { self.tether = tether }
-    }
-
-    private func clearChildRecord() {
-        guard let childRecordURL else { return }
-        try? FileManager.default.removeItem(at: childRecordURL)
-    }
-
-    private static func startSeconds(ofProcess pid: Int32) -> UInt64? {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
-        return info.pbi_start_tvsec
-    }
-
-    static func executablePath(ofProcess pid: Int32) -> String? {
-        var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0 else { return nil }
-        return String(decoding: buffer.prefix(Int(length)), as: UTF8.self)
     }
 
     /// Status-facing path. Cheap: it never verifies, so it is safe on the main
@@ -421,7 +367,7 @@ final class TunnelService: @unchecked Sendable {
 
         do {
             try process.run()
-            recordChild(process, executablePath: path)
+            childRecord?.save(pid: process.processIdentifier, executablePath: path)
             attachTether(to: process, executablePath: path)
             if namedPublicURL != nil {
                 armNamedStartupTimeout(for: process, onEvent: onEvent)
@@ -672,7 +618,7 @@ final class TunnelService: @unchecked Sendable {
         // A late handler for a helper that was already replaced must not
         // clear the state of the one running now.
         guard lock.withLock({ process === endedProcess }) else { return }
-        clearChildRecord()
+        childRecord?.clear()
         let notification: TunnelTerminationNotification = lock.withLock {
             let wasStopping = stopping
             let suppressStopped = suppressNextStoppedEvent

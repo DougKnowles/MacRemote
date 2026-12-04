@@ -1529,6 +1529,88 @@ struct LocalMCPServerTests {
         }
     }
 
+    @Test func theTailnetAddressIsServedOnlyWhileServeSharesIt() async throws {
+        let tailnetHost = CurrentPublicHost(nil)
+        let server = LocalMCPServer(
+            instanceID: "test-instance",
+            tools: [],
+            tailnetHost: { tailnetHost.value },
+            authCoordinator: OAuthCoordinator(),
+            toolExecutor: FakeToolExecutor()
+        )
+        let port = try server.start()
+        defer { server.stop() }
+
+        let base = URL(string: "http://127.0.0.1:\(port)")!
+        try await waitForServerReady(base: base)
+        let tailnet = ["Host": "M5.tail1234.ts.net:7443"]
+
+        let beforeServe = try await getJSON(
+            url: base.appendingPathComponent(".well-known/oauth-authorization-server"),
+            headers: tailnet
+        )
+        #expect(beforeServe.statusCode == 421)
+
+        tailnetHost.value = "m5.tail1234.ts.net:7443"
+        let authorizationServer = try await getJSON(
+            url: base.appendingPathComponent(".well-known/oauth-authorization-server"),
+            headers: tailnet
+        )
+        #expect(authorizationServer.statusCode == 200)
+        #expect(authorizationServer.json["issuer"] as? String == "https://m5.tail1234.ts.net:7443")
+
+        let protectedResource = try await getJSON(
+            url: base.appendingPathComponent(".well-known/oauth-protected-resource/mcp"),
+            headers: tailnet
+        )
+        #expect(protectedResource.json["resource"] as? String == "https://m5.tail1234.ts.net:7443/mcp")
+        #expect(protectedResource.json["authorization_servers"] as? [String] == ["https://m5.tail1234.ts.net:7443"])
+
+        // The same name on another port is another origin.
+        let otherPort = try await getJSON(
+            url: base.appendingPathComponent(".well-known/oauth-authorization-server"),
+            headers: ["Host": "m5.tail1234.ts.net"]
+        )
+        #expect(otherPort.statusCode == 421)
+    }
+
+    @Test func tailnetCallersAreLimitedByServesForwardedAddress() async throws {
+        let server = LocalMCPServer(
+            instanceID: "test-instance",
+            tools: [],
+            tailnetHost: { "m5.tail1234.ts.net:7443" },
+            authCoordinator: OAuthCoordinator(),
+            toolExecutor: FakeToolExecutor()
+        )
+        let port = try server.start()
+        defer { server.stop() }
+
+        let base = URL(string: "http://127.0.0.1:\(port)")!
+        try await waitForServerReady(base: base)
+        func register(from address: String, forgedCloudflareAddress: String) async throws -> Int {
+            try await postJSON(
+                url: base.appendingPathComponent("register"),
+                headers: [
+                    "Host": "m5.tail1234.ts.net:7443",
+                    "X-Forwarded-For": address,
+                    // Serve passes this header through as the caller sent it.
+                    "CF-Connecting-IP": forgedCloudflareAddress
+                ],
+                body: [
+                    "client_name": "Tailnet Test",
+                    "redirect_uris": ["http://127.0.0.1/callback"],
+                    "scope": "mcp:tools"
+                ]
+            ).statusCode
+        }
+
+        for index in 0..<20 {
+            #expect(try await register(from: "100.64.0.1", forgedCloudflareAddress: "203.0.113.\(index)") == 201)
+        }
+        #expect(try await register(from: "100.64.0.1", forgedCloudflareAddress: "198.51.100.1") == 429)
+        #expect(try await register(from: "100.64.0.2", forgedCloudflareAddress: "198.51.100.1") == 201)
+    }
+
     @Test func tokenIssuedThroughOnePublicHostIsRejectedThroughAnother() async throws {
         let coordinator = OAuthCoordinator()
         let publicHost = CurrentPublicHost("macremote-one.trycloudflare.com")

@@ -28,7 +28,7 @@ the fastest setup.
 
 1. Open [MacRemote's releases on
    GitHub](https://github.com/viticci/MacRemote/releases) and download
-   `MacRemote-1.2.1-macos-universal2.zip` from the latest release.
+   `MacRemote-1.3-macos-universal2.zip` from the latest release.
 2. Double-click the ZIP. **MacRemote** appears next to it.
 3. Drag **MacRemote** into your Applications folder.
 4. Open Applications and double-click **MacRemote**.
@@ -122,6 +122,10 @@ MacRemote offers two kinds of public link.
 
 Start with Instant Link. Move to Your Domain when you want an address that
 stays the same.
+
+If you use Tailscale and only your own devices need MacRemote, you can skip the
+public link and [share it on your tailnet](docs/GUIDE.md#only-your-devices-your-tailnet)
+instead.
 
 #### Instant Link
 
@@ -252,8 +256,8 @@ link stop when MacRemote quits.
 
 ### 6. Share more tools
 
-Open **Tools** to add more tools: from the Library, from a scan of this Mac, or
-by hand. Review every **Share** toggle before you connect an app.
+Open **Tools** to add more tools: from the Library, from a scan of this Mac, by
+hand, or from an MCP server you add with **Add MCP Server…**. Review every **Share** toggle before you connect an app.
 
 Apps see tools whose **Share** switch is on. Some tools start Shared and some
 do not:
@@ -261,7 +265,7 @@ do not:
 - **Start Shared:** tools you make yourself with **New Tool…**, the Library's
   **Custom** tab, or **Duplicate**, including a Flexible Command you make this
   way; Fixed Command presets and bundles from the Library; the tools of an
-  MCP server you import yourself; and skills you create on the **Skills**
+  MCP server you import or add yourself; and skills you create on the **Skills**
   page.
 - **Start Not Shared:** Flexible Commands (tools that pass any arguments to
   their program) from Library presets and bundles; tools found by a scan; the
@@ -487,7 +491,7 @@ script/package_release.sh --local-signing --allow-dirty
 
 ## Publication status
 
-MacRemote 1.2.1 is a public release: a Developer ID signed and notarized app,
+MacRemote 1.3 is a public release: a Developer ID signed and notarized app,
 published on GitHub, under the [MIT License](LICENSE).
 
 It is not listed in the ChatGPT or Claude directories, and it has not been
