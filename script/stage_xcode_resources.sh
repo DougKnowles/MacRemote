@@ -19,7 +19,26 @@ LOOSE_RESOURCES=(
   MacRemoteConnectorIcon64.png
 )
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Xcode stores the build-phase text in the generated project and runs a copy
+# under DerivedData. BASH_SOURCE then points at that copy, not this file.
+# SRCROOT is the checkout. Fall back to this file's directory when the script
+# is executed from the repository (or sourced by the tests).
+repository_root() {
+  if [[ -n "${SRCROOT:-}" && -f "${SRCROOT}/Package.swift" ]]; then
+    (cd "${SRCROOT}" && pwd)
+    return
+  fi
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -f "${script_dir}/../Package.swift" ]]; then
+    (cd "${script_dir}/.." && pwd)
+    return
+  fi
+  echo "stage_xcode_resources: cannot find the repository (SRCROOT=${SRCROOT:-unset})" >&2
+  exit 1
+}
+
+ROOT="$(repository_root)"
 
 copy_required() {
   local src="$1"
@@ -30,7 +49,8 @@ copy_required() {
       exit 1
     }
   elif [[ ! -s "$src" ]]; then
-    echo "stage_xcode_resources: missing or empty: $src" >&2
+    echo "stage_xcode_resources: missing or empty repository file: $src" >&2
+    echo "stage_xcode_resources: repository root is $ROOT" >&2
     exit 1
   fi
   mkdir -p "$(dirname "$dest")"
@@ -78,6 +98,77 @@ set_plist_string() {
   fi
 }
 
+# Packaging copies the committed metallib. Compile the .metal sources only
+# when that file is absent, into DerivedData, using the same metal/metallib
+# invocation as script/compile_shaders.sh.
+stage_metallib() {
+  local dest="$1"
+  local committed="$ROOT/Shaders/default.metallib"
+  if [[ -s "$committed" ]]; then
+    copy_required "$committed" "$dest"
+    return
+  fi
+
+  echo "stage_xcode_resources: $committed is missing; compiling Shaders/*.metal" >&2
+  local output="${DERIVED_FILE_DIR:-${TMPDIR:-/tmp}}/MacRemote-default.metallib"
+  compile_metallib "$output"
+  copy_required "$output" "$dest"
+}
+
+find_metal_developer_dir() {
+  local dir
+  for dir in \
+    "${DEVELOPER_DIR:-}" \
+    "$(xcode-select -p 2>/dev/null || true)" \
+    "/Applications/Xcode.app/Contents/Developer" \
+    "/Applications/Xcode-beta.app/Contents/Developer"
+  do
+    [[ -n "$dir" ]] || continue
+    if DEVELOPER_DIR="$dir" xcrun -find metal >/dev/null 2>&1; then
+      echo "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+compile_metallib() {
+  local output="$1"
+  local dev_dir
+  if ! dev_dir="$(find_metal_developer_dir)"; then
+    echo "stage_xcode_resources: no Metal compiler. Install it with:" >&2
+    echo "  xcodebuild -downloadComponent MetalToolchain" >&2
+    echo "or commit Shaders/default.metallib from script/compile_shaders.sh" >&2
+    exit 1
+  fi
+
+  local tmp
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/macremote-shaders.XXXXXX")"
+  local sources=()
+  local src
+  shopt -s nullglob
+  for src in "$ROOT"/Shaders/*.metal; do
+    sources+=("$src")
+  done
+  shopt -u nullglob
+  if [[ ${#sources[@]} -eq 0 ]]; then
+    echo "stage_xcode_resources: no Shaders/*.metal sources under $ROOT" >&2
+    rm -rf "$tmp"
+    exit 1
+  fi
+
+  local air_files=()
+  local air
+  for src in "${sources[@]}"; do
+    air="$tmp/$(basename "${src%.metal}").air"
+    DEVELOPER_DIR="$dev_dir" xcrun -sdk macosx metal -std=metal3.0 -c "$src" -o "$air"
+    air_files+=("$air")
+  done
+  mkdir -p "$(dirname "$output")"
+  DEVELOPER_DIR="$dev_dir" xcrun -sdk macosx metallib "${air_files[@]}" -o "$output"
+  rm -rf "$tmp"
+}
+
 stage_module_bundle() {
   local resources="$1"
   local bundle="$resources/MacRemote_MacRemote.bundle"
@@ -87,7 +178,7 @@ stage_module_bundle() {
   mkdir -p "$module_resources"
   write_module_plist "$bundle/Contents/Info.plist"
 
-  copy_required "$ROOT/Shaders/default.metallib" "$module_resources/default.metallib"
+  stage_metallib "$module_resources/default.metallib"
   copy_required "$ROOT/Widget/MacRemoteWidget.html" "$module_resources/MacRemoteWidget.html"
   copy_required "$ROOT/Resources/ConnectedAppIcons" "$module_resources/ConnectedAppIcons"
   copy_required "$ROOT/Resources/Skills" "$module_resources/Skills"

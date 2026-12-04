@@ -99,7 +99,8 @@ targets:
           MACREMOTE_BUILD_CONFIGURATION: release
     postBuildScripts:
       - name: Stage MacRemote resources
-        path: script/stage_xcode_resources.sh
+        script: |
+          /bin/bash "${SRCROOT}/script/stage_xcode_resources.sh"
         basedOnDependencyAnalysis: false
         showEnvVars: false
         shell: /bin/bash
@@ -134,7 +135,8 @@ targets:
         ENABLE_HARDENED_RUNTIME: NO
     postBuildScripts:
       - name: Stage MacRemote test resources
-        path: script/stage_xcode_resources.sh
+        script: |
+          /bin/bash "${SRCROOT}/script/stage_xcode_resources.sh"
         basedOnDependencyAnalysis: false
         showEnvVars: false
         shell: /bin/bash

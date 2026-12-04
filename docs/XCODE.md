@@ -24,6 +24,12 @@ That writes `MacRemote.xcodeproj`, which is gitignored. Run the same command
 again after pulling. It replaces the project. Your gitignored signing file
 survives.
 
+The resource build phase calls `script/stage_xcode_resources.sh` from the
+checkout. Xcode also stores that phase's text in the generated project, so
+pulling a change to the phase means running `xcodegen generate` once before
+the next build. Later edits to the script itself are picked up from the
+checkout without generating again.
+
 `project.yml` and `Xcode/` are excluded from the Swift package target, and
 SwiftPM already ignores `*.xcodeproj`. Generating the project does not change
 `swift build`.
@@ -178,10 +184,12 @@ them. Keep new code free of `#available` and of macOS 27-only APIs
 **Previews.** Build & Run is the path this project supports. SwiftUI
 previews on a beta SDK are outside it.
 
-**Metal toolchain.** Build & Run copies the committed metallib, so a missing
-Metal component does not block the app. Installing the component
-(`xcodebuild -downloadComponent MetalToolchain`) matters only when you
-recompile the shader.
+**Metal toolchain.** Build & Run copies `Shaders/default.metallib` from the
+checkout. That file is already in the repository. The staging script compiles
+`Shaders/*.metal` only when the metallib is missing, with the same `metal`
+and `metallib` commands as `script/compile_shaders.sh`. Installing the Metal
+component (`xcodebuild -downloadComponent MetalToolchain`) matters for that
+fallback and for recompiling the shader on purpose.
 
 **Linker.** The app force-loads `libMacRemoteModule.a` and does not also
 link it with `-l`, so each object appears once. Tests link that library

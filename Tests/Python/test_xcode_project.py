@@ -137,6 +137,8 @@ class XcodeProjectContractTests(unittest.TestCase):
         for source in ("App", "Models", "Services", "Stores", "Support", "Views"):
             self.assertIn(f"path: {source}\n", spec)
         self.assertIn('excludes:\n          - "Fixtures/**"', spec)
+        self.assertIn('/bin/bash "${SRCROOT}/script/stage_xcode_resources.sh"', spec)
+        self.assertEqual(spec.count('/bin/bash "${SRCROOT}/script/stage_xcode_resources.sh"'), 2)
         self.assertIn("entry-point-function-name", spec)
         self.assertIn("MacRemote_main", spec)
         self.assertIn("-force_load", spec)
@@ -198,6 +200,39 @@ class XcodeProjectContractTests(unittest.TestCase):
         )
         self.assertEqual(listed.returncode, 0, listed.stderr)
         loose = [line for line in listed.stdout.splitlines() if line]
+
+        def root_from(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1"; printf "%s" "$ROOT"',
+                    "bash",
+                    str(STAGE),
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+
+        from_checkout = root_from({k: v for k, v in os.environ.items() if k != "SRCROOT"})
+        self.assertEqual(from_checkout.returncode, 0, from_checkout.stderr)
+        self.assertEqual(Path(from_checkout.stdout).resolve(), ROOT.resolve())
+        from_srcroot = root_from({**os.environ, "SRCROOT": str(ROOT)})
+        self.assertEqual(from_srcroot.returncode, 0, from_srcroot.stderr)
+        self.assertEqual(Path(from_srcroot.stdout).resolve(), ROOT.resolve())
+        ignored_srcroot = root_from({**os.environ, "SRCROOT": "/tmp/not-the-macremote-checkout"})
+        self.assertEqual(ignored_srcroot.returncode, 0, ignored_srcroot.stderr)
+        self.assertEqual(Path(ignored_srcroot.stdout).resolve(), ROOT.resolve())
+        stage_code = "\n".join(
+            line for line in STAGE.read_text().splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertIn("SRCROOT", stage_code)
+        self.assertIn('"$ROOT/Shaders/default.metallib"', stage_code)
+        self.assertNotIn(".build/", stage_code)
+        self.assertNotIn("DerivedData", stage_code)
         release = PACKAGE_RELEASE.read_text()
         loop = release.split("for resource in", 1)[1].split("do", 1)[0]
         expected = re.findall(r"\b[\w.]+\b", loop)
