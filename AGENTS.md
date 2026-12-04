@@ -60,6 +60,16 @@ path-guarded CLT test-linking workarounds (harmless under Xcode). Tests use
 **Swift Testing** (`import Testing`, `@Test`, `#expect`), not XCTest. Write zero `#available` checks and no macOS-27-SDK-only APIs
 (`visibilityPriority`, `ToolbarOverflowMenu`).
 
+`project.yml` and `Xcode/` are an optional XcodeGen project for Build & Run
+under full Xcode (`docs/XCODE.md`). Both stay on the package target's exclude
+list. The generated `MacRemote.xcodeproj` is gitignored. Do not put a
+development team ID in `project.yml` or `Xcode/Config/Project.xcconfig`;
+signing stays in the gitignored `Xcode/Config/Signing.local.xcconfig`. The
+Xcode app links the same sources the package compiles, and
+`script/stage_xcode_resources.sh` installs the resource bundle, icons, and
+Info.plist keys the build scripts install. `script/build_and_run.sh` and
+`script/package_release.sh` remain the command-line and release paths.
+
 `script/build_and_run.sh` (run/verify modes) `pkill`s the running app before
 relaunching — which also kills any child `cloudflared` tunnel. If a live tunnel
 is serving a session, prefer `--build-only`.

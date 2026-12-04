@@ -53,6 +53,10 @@ let package = Package(
                 "INSTALL.md",
                 "LICENSE",
                 "SECURITY.md",
+                // Optional XcodeGen project (docs/XCODE.md). The generated
+                // .xcodeproj is ignored by extension. project.yml is not.
+                "project.yml",
+                "Xcode",
                 // Resources/ is listed file by file: the app bundle's own
                 // icon/favicon art is copied by script/build_and_run.sh and
                 // served from disk, but Resources/ConnectedAppIcons must reach

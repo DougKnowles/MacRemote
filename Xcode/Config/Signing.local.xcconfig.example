@@ -1,0 +1,17 @@
+// Copy this file to Signing.local.xcconfig in this same directory:
+//
+//   cp Xcode/Config/Signing.local.xcconfig.example Xcode/Config/Signing.local.xcconfig
+//
+// Signing.local.xcconfig is gitignored. Xcode reads it. This example is not
+// read by the build. Doug Knowles's personal Apple Development team:
+
+DEVELOPMENT_TEAM = 3C84LKEGJN
+
+// If Automatic signing reports that the bundle identifier is unavailable,
+// use an identifier your team can register. The default matches the scripts.
+// MACREMOTE_BUNDLE_IDENTIFIER = com.example.MacRemote
+
+// Ad-hoc signature, with no team, when you only need a local launch:
+// CODE_SIGN_STYLE = Manual
+// CODE_SIGN_IDENTITY = -
+// DEVELOPMENT_TEAM =

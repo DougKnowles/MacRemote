@@ -37,6 +37,10 @@ script/build_and_run.sh --verify
 The 26.5 SDK pin is mandatory. The default macOS 27 SDK cannot compile this
 package with Command Line Tools.
 
+[Open in Xcode](docs/XCODE.md) is an additional way to build, run, and run the
+Swift tests on a Mac with full Xcode. The checks above stay the ones to run
+before submitting a change. Python tests are not part of the Xcode scheme.
+
 Protocol or MCP Apps changes must keep the focused Swift suites in
 `LocalMCPProtocolConformanceTests.swift`, `MCPAppsMetadataTests.swift`,
 `MCPHTTPBridgeClientTests.swift`, `MCPStdioBridgeClientTests.swift`,

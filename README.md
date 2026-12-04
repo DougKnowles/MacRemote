@@ -124,9 +124,9 @@ ChatGPT users should also read
 
 ## Building From Source
 
-MacRemote is a Swift package with no Xcode project.
-[Build from source](INSTALL.md#build-from-source) covers building, testing, and
-packaging a release.
+MacRemote is a Swift package. [Build from source](INSTALL.md#build-from-source)
+covers the command-line build, tests, and release packaging.
+[Open in Xcode](docs/XCODE.md) generates a project for Build & Run.
 [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) have the rules
 for changing it.
 

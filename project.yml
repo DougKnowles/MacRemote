@@ -1,0 +1,140 @@
+# Generate MacRemote.xcodeproj:
+#   brew install xcodegen && xcodegen generate
+#
+# Signing team, bundle id, and version overrides live in
+# Xcode/Config/Signing.local.xcconfig (gitignored). See docs/XCODE.md.
+name: MacRemote
+options:
+  createIntermediateGroups: true
+  groupSortPosition: top
+  deploymentTarget:
+    macOS: "26.0"
+  developmentLanguage: en
+  xcodeVersion: "26.0"
+  defaultConfig: Debug
+configFiles:
+  Debug: Xcode/Config/Project.xcconfig
+  Release: Xcode/Config/Project.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    # Match Package.swift. Xcode 26 templates turn these on; the package does not.
+    SWIFT_APPROACHABLE_CONCURRENCY: NO
+    SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT: NO
+    SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    ONLY_ACTIVE_ARCH: YES
+fileGroups:
+  - Xcode/Config
+  - Xcode/Info.plist
+  - script
+  - Shaders
+  - docs/XCODE.md
+targets:
+  MacRemoteModule:
+    type: library.static
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App
+      - path: Models
+      - path: Services
+      - path: Stores
+      - path: Support
+      - path: Views
+      - path: Xcode/BundleModule.swift
+    settings:
+      base:
+        PRODUCT_NAME: MacRemoteModule
+        PRODUCT_MODULE_NAME: MacRemote
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MACREMOTE_BUNDLE_IDENTIFIER).module"
+        DEFINES_MODULE: YES
+        BUILD_LIBRARY_FOR_DISTRIBUTION: NO
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        # Renames the Swift entry point to MacRemote_main so tests can link
+        # this library. The app calls it from Xcode/MacRemoteMain.c.
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-Xfrontend"
+          - "-entry-point-function-name"
+          - "-Xfrontend"
+          - "MacRemote_main"
+  MacRemote:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Xcode/AppMainStub.swift
+      - path: Xcode/MacRemoteMain.c
+    dependencies:
+      - target: MacRemoteModule
+        embed: false
+        link: false
+    settings:
+      base:
+        PRODUCT_NAME: MacRemote
+        PRODUCT_MODULE_NAME: MacRemoteAppStub
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MACREMOTE_BUNDLE_IDENTIFIER)"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Xcode/Info.plist
+        ENABLE_APP_SANDBOX: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        # Load every object. link is off so the archive is not also linked
+        # as -lMacRemoteModule, which would duplicate those objects.
+        # One -Wl argument keeps a path that contains spaces intact.
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-Wl,-force_load,$(BUILT_PRODUCTS_DIR)/libMacRemoteModule.a"
+      configs:
+        Debug:
+          ENABLE_HARDENED_RUNTIME: NO
+          MACREMOTE_BUILD_CONFIGURATION: debug
+        Release:
+          ENABLE_HARDENED_RUNTIME: YES
+          MACREMOTE_BUILD_CONFIGURATION: release
+    postBuildScripts:
+      - name: Stage MacRemote resources
+        path: script/stage_xcode_resources.sh
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+        shell: /bin/bash
+    scheme:
+      testTargets:
+        - MacRemoteTests
+      gatherCoverageData: false
+      management:
+        shared: true
+        isShown: true
+        orderHint: 0
+  MacRemoteTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Tests/MacRemoteTests
+        excludes:
+          - "Fixtures/**"
+    dependencies:
+      - target: MacRemoteModule
+        embed: false
+        link: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MACREMOTE_BUNDLE_IDENTIFIER)Tests"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+        ENABLE_TESTING_SEARCH_PATHS: YES
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+    postBuildScripts:
+      - name: Stage MacRemote test resources
+        path: script/stage_xcode_resources.sh
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+        shell: /bin/bash

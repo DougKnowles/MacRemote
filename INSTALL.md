@@ -449,6 +449,13 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
 swift build
 ```
 
+To open the same sources in Xcode, generate the project and follow
+[Open in Xcode](docs/XCODE.md):
+
+```bash
+brew install xcodegen && xcodegen generate
+```
+
 ### 4. Test
 
 ```bash

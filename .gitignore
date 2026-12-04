@@ -1,5 +1,12 @@
 .DS_Store
 .build/
+# Generated Xcode project. Regenerate with `xcodegen generate`.
+# A development team chosen in the Xcode UI is stored here; keep it local.
+MacRemote.xcodeproj/
+*.xcuserstate
+xcuserdata/
+# Personal signing override. See Xcode/Config/Signing.local.xcconfig.example.
+Xcode/Config/Signing.local.xcconfig
 dist/*
 !dist/.gitkeep
 tmp-*.png
